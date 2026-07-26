@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Jarvis AI Assistant - Your personal Iron Man style AI">
+  <title>J.A.R.V.I.S — AI Assistant</title>
+  <link rel="stylesheet" href="css/jarvis.css">
+</head>
+<body>
+  <div class="bg-grid"></div>
+  <canvas id="particleCanvas"></canvas>
+
+  <!-- TIMER OVERLAY -->
+  <div class="timer-display" id="timerDisplay">
+    <div class="timer-label">COUNTDOWN</div>
+    <div class="timer-value" id="timerValue">00:00</div>
+  </div>
+
+  <!-- NOTES MODAL -->
+  <div class="modal-overlay" id="notesModal">
+    <div class="modal">
+      <h2>📋 YOUR NOTES</h2>
+      <textarea id="notesText" readonly placeholder="No notes yet..."></textarea>
+      <div class="modal-actions">
+        <button class="modal-btn" id="clearNotesBtn">CLEAR ALL</button>
+        <button class="modal-btn primary" id="closeNotes">CLOSE</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- SETTINGS MODAL -->
+  <div class="modal-overlay" id="settingsModal">
+    <div class="modal">
+      <h2>⚙️ SYSTEM SETTINGS</h2>
+      <div class="input-group">
+        <label>USER NAME</label>
+        <input type="text" id="userNameInput" placeholder="Enter your name...">
+      </div>
+      <p class="hint">Your API key is securely managed by the server.</p>
+      <div class="modal-actions">
+        <button class="modal-btn primary" id="saveSettings">SAVE CHANGES</button>
+        <button class="modal-btn" id="closeSettings">CANCEL</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MAIN HUD -->
+  <div class="jarvis-container">
+    <div class="hud-ticks" aria-hidden="true">
+      <span>01</span><span>02</span><span>03</span><span>04</span><span>05</span><span>06</span><span>07</span><span>08</span><span>09</span><span>10</span><span>11</span><span>12</span>
+    </div>
+
+    <!-- TOP BAR -->
+    <div class="top-bar">
+      <div class="logo">J.A.R.V.I.S</div>
+      <div class="status">
+        <span class="status-dot"></span>
+        <span>READY</span>
+      </div>
+      <select class="lang-select" id="langSelect" title="Select Language"></select>
+      <div class="datetime" id="datetime">--:--:-- --</div>
+      <button class="settings-btn" id="openSettings" title="Settings">⚙️</button>
+    </div>
+
+    <!-- LEFT PANEL -->
+    <div class="left-panel">
+      <div class="panel">
+        <div class="panel-title">Laptop Specs</div>
+        <div class="stat-row"><span class="stat-label">Host</span><span class="stat-value" id="stat-host">--</span></div>
+        <div class="stat-row"><span class="stat-label">OS</span><span class="stat-value" id="stat-os">--</span></div>
+        <div class="stat-row"><span class="stat-label">CPU</span><span class="stat-value" id="stat-cpu">--</span></div>
+        <div class="stat-row"><span class="stat-label">Uptime</span><span class="stat-value" id="stat-uptime">--</span></div>
+        <div class="stat-row"><span class="stat-label">Browser</span><span class="stat-value" id="stat-browser">--</span></div>
+        <div class="stat-row"><span class="stat-label">Platform</span><span class="stat-value" id="stat-platform">--</span></div>
+        <div class="stat-row"><span class="stat-label">CPU Cores</span><span class="stat-value" id="stat-cores">--</span></div>
+        <div class="stat-row"><span class="stat-label">Memory</span><span class="stat-value" id="stat-memory">--</span></div>
+        <div class="stat-row"><span class="stat-label">Free RAM</span><span class="stat-value" id="stat-free-memory">--</span></div>
+        <div class="stat-row"><span class="stat-label">Network</span><span class="stat-value" id="stat-online">--</span></div>
+        <div class="stat-row"><span class="stat-label">Display</span><span class="stat-value" id="stat-screen">--</span></div>
+      </div>
+      <div class="panel">
+        <div class="panel-title">Quick Commands</div>
+        <div class="quick-cmds">
+          <button class="quick-cmd" data-cmd="What time is it?">⏰ Time</button>
+          <button class="quick-cmd" data-cmd="What's today's date?">📅 Date</button>
+          <button class="quick-cmd" data-cmd="Tell me a joke">😂 Joke</button>
+          <button class="quick-cmd" data-cmd="Give me a random fact">💡 Fact</button>
+          <button class="quick-cmd" data-cmd="Give me an inspirational quote">💬 Quote</button>
+          <button class="quick-cmd" data-cmd="Weather in New Delhi">🌤️ Weather</button>
+          <button class="quick-cmd" data-cmd="Open YouTube">▶️ YouTube</button>
+          <button class="quick-cmd" data-cmd="Open Google">🔍 Google</button>
+          <button class="quick-cmd" data-cmd="Open Gmail">📧 Gmail</button>
+          <button class="quick-cmd" data-cmd="Open notes">📝 Notes</button>
+          <button class="quick-cmd" data-cmd="Take a screenshot">📸 Screenshot</button>
+          <button class="quick-cmd" data-cmd="What do you remember about me?">🧠 Memory</button>
+          <button class="quick-cmd" data-cmd="Show action log">🛡️ Action Log</button>
+          <button class="quick-cmd" data-cmd="What can you do?">❓ Help</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- CENTER -->
+    <div class="center-area">
+      <div class="hud-time-display">
+        <div class="hud-clock" id="hudClock">--:--</div>
+        <div class="hud-date" id="hudDate">Loading date...</div>
+      </div>
+      <!-- Arc Reactor -->
+      <div class="arc-reactor-wrap">
+        <div class="arc-reactor">
+          <div class="arc-ring"></div>
+          <div class="arc-ring"></div>
+          <div class="arc-ring"></div>
+          <div class="arc-ring"></div>
+          <div class="arc-core"><div class="arc-core-inner"></div></div>
+        </div>
+      </div>
+      <!-- Waveform -->
+      <div class="waveform-container" id="waveform"></div>
+      <!-- Status -->
+      <div class="jarvis-status" id="jarvisStatus">● INITIALIZING...</div>
+      <!-- Response -->
+      <div class="response-area">
+        <div id="thinking" class="thinking" style="display: none;">
+          <span></span><span></span><span></span>
+        </div>
+        <div id="responseArea"></div>
+      </div>
+    </div>
+
+    <!-- RIGHT PANEL -->
+    <div class="right-panel">
+      <div class="panel weather-panel">
+        <div class="panel-title">Weather</div>
+        <div class="weather-main">
+          <div class="weather-temp" id="weatherTemp">--°</div>
+          <div>
+            <div class="weather-city" id="weatherCity">New Delhi</div>
+            <div class="weather-desc" id="weatherDesc">Scanning sky...</div>
+          </div>
+        </div>
+        <div class="weather-grid">
+          <span>Feels <b id="weatherFeels">--°</b></span>
+          <span>Humidity <b id="weatherHumidity">--%</b></span>
+          <span>Wind <b id="weatherWind">-- km/h</b></span>
+        </div>
+      </div>
+      <div class="panel conversation-panel">
+        <div class="panel-title">Conversation Log</div>
+        <div class="chat-log" id="chatLog"></div>
+      </div>
+    </div>
+
+    <!-- BOTTOM BAR -->
+    <div class="bottom-bar">
+      <button class="mic-btn" id="micBtn" title="Click to speak">🎤</button>
+      <button class="wake-btn" id="wakeBtn" title="Hands-free wake mode">WAKE</button>
+      <input type="text" class="text-input" id="textInput" placeholder="Ask Jarvis anything..." autocomplete="off">
+      <button class="send-btn" id="sendBtn" title="Send">➤</button>
+    </div>
+  </div>
+
+  <script src="js/voice.js"></script>
+  <script src="js/commands.js"></script>
+  <script src="js/ui.js"></script>
+  <script src="js/jarvis.js?v=1.7"></script>
+</body>
+</html>
