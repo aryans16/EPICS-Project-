@@ -24,13 +24,33 @@ const Commands = (() => {
 
   // --- WEATHER ---
   async function getWeather(city) {
+    let targetCity = city;
+    if (!targetCity) {
+      if (navigator.geolocation) {
+        try {
+          const position = await new Promise((resolve, reject) => {
+            navigator.geolocation.getCurrentPosition(resolve, reject, { timeout: 5000 });
+          });
+          targetCity = `${position.coords.latitude},${position.coords.longitude}`;
+        } catch (err) {
+          targetCity = localStorage.getItem('jarvis_weather_city') || 'New Delhi';
+        }
+      } else {
+        targetCity = localStorage.getItem('jarvis_weather_city') || 'New Delhi';
+      }
+    }
+    
     try {
-      const res = await fetch(`https://wttr.in/${encodeURIComponent(city)}?format=j1`);
+      const res = await fetch(`https://wttr.in/${encodeURIComponent(targetCity)}?format=j1`);
       const data = await res.json();
       const cur = data.current_condition[0];
-      return `Currently in ${city}: ${cur.weatherDesc[0].value}, temperature ${cur.temp_C}°C, feels like ${cur.FeelsLikeC}°C, humidity ${cur.humidity}%, wind ${cur.windspeedKmph} km/h.`;
+      let displayCity = targetCity;
+      if (data.nearest_area && data.nearest_area[0] && data.nearest_area[0].areaName) {
+         displayCity = data.nearest_area[0].areaName[0].value;
+      }
+      return `Currently in ${displayCity}: ${cur.weatherDesc[0].value}, temperature ${cur.temp_C}°C, feels like ${cur.FeelsLikeC}°C, humidity ${cur.humidity}%, wind ${cur.windspeedKmph} km/h.`;
     } catch {
-      return `I couldn't fetch the weather for ${city}. Please check the city name.`;
+      return `I couldn't fetch the weather. Please check the city name.`;
     }
   }
 

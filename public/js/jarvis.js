@@ -135,7 +135,7 @@ Today's date is ${new Date().toLocaleDateString('en-IN', { weekday: 'long', year
   // ── EXTRACT ENTITIES ──
   function extractCity(text) {
     const skipWords = ['weather','mausam','how','what','is','in','at','for','the','of','ka','ki','ke','mein','बताओ','का','में','ki','today'];
-    return text.split(/\s+/).filter(w => !skipWords.includes(w.toLowerCase())).join(' ').trim() || 'New Delhi';
+    return text.split(/\s+/).filter(w => !skipWords.includes(w.toLowerCase())).join(' ').trim();
   }
 
   function extractQuery(text, removeWords) {

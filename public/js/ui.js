@@ -143,24 +143,50 @@ const UI = (() => {
     }
   }
 
-  async function updateWeather() {
-    const city = localStorage.getItem('jarvis_weather_city') || 'New Delhi';
+  async function fetchWeatherForLocation(locationQuery, fallbackCity) {
     const set = (id, value) => { const el = document.getElementById(id); if (el) el.textContent = value; };
     try {
-      const res = await fetch(`https://wttr.in/${encodeURIComponent(city)}?format=j1`);
+      const res = await fetch(`https://wttr.in/${encodeURIComponent(locationQuery)}?format=j1`);
       const data = await res.json();
       const cur = data.current_condition?.[0];
       if (!cur) throw new Error('Missing weather data');
-      set('weatherCity', city);
+      
+      let displayCity = fallbackCity;
+      if (data.nearest_area && data.nearest_area[0] && data.nearest_area[0].areaName && data.nearest_area[0].areaName[0]) {
+         displayCity = data.nearest_area[0].areaName[0].value;
+      }
+      
+      set('weatherCity', displayCity);
       set('weatherTemp', `${cur.temp_C}°`);
       set('weatherDesc', cur.weatherDesc?.[0]?.value || 'Live conditions');
       set('weatherFeels', `${cur.FeelsLikeC}°`);
       set('weatherHumidity', `${cur.humidity}%`);
       set('weatherWind', `${cur.windspeedKmph} km/h`);
     } catch (err) {
-      set('weatherCity', city);
+      set('weatherCity', fallbackCity);
       set('weatherDesc', 'Weather unavailable');
       console.warn('Weather unavailable:', err);
+    }
+  }
+
+  async function updateWeather() {
+    const defaultCity = localStorage.getItem('jarvis_weather_city') || 'New Delhi';
+    
+    if (navigator.geolocation) {
+      navigator.geolocation.getCurrentPosition(
+        (position) => {
+          const lat = position.coords.latitude;
+          const lon = position.coords.longitude;
+          fetchWeatherForLocation(`${lat},${lon}`, 'Local');
+        },
+        (error) => {
+          console.warn('Geolocation error or denied:', error.message);
+          fetchWeatherForLocation(defaultCity, defaultCity);
+        },
+        { timeout: 5000 }
+      );
+    } else {
+      fetchWeatherForLocation(defaultCity, defaultCity);
     }
   }
 
