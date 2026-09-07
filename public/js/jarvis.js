@@ -96,7 +96,7 @@ Today's date is ${new Date().toLocaleDateString('en-IN', { weekday: 'long', year
     { intent: 'system_brightness', patterns: [/(?:brightness|light|screen brightness|chamak|chamkila).*/i] },
     { intent: 'system_volume', patterns: [/(?:volume|sound|audio|awaaz|awaz).*/i] },
     // Open app/website
-    { intent: 'open', patterns: [/open|launch|start|go to|take me to|show me|kholo|खोलो|ouvrir|abrir|öffnen/i] },
+    { intent: 'open', patterns: [/oopen|open|launch|start|go to|take me to|show me|kholo|खोलो|ouvrir|abrir|öffnen/i] },
     // Play music
     { intent: 'play', patterns: [/play|music|song|bajao|suno|चलाओ|بجاو|再生|재생|播放|jouer|spielen/i] },
     // Search
@@ -424,7 +424,7 @@ Today's date is ${new Date().toLocaleDateString('en-IN', { weekday: 'long', year
     }
 
     if (intent === 'open') {
-      const appTarget = cleanOpenTarget(extractQuery(text, ['open', 'launch', 'start', 'go to', 'kholo']));
+      const appTarget = cleanOpenTarget(extractQuery(text, ['oopen', 'open', 'launch', 'start', 'go to', 'kholo']));
       if (appTarget) {
         return executeSystemAction('open', appTarget);
       }

@@ -272,6 +272,7 @@ body {
   align-items: center;
   justify-content: center;
   position: relative;
+  min-height: 0;
 }
 
 .hud-time-display {
@@ -290,8 +291,8 @@ body {
   margin-top: -10px;
 }
 
-/* AI Orb */
-.ai-orb-wrap {
+/* Arc Reactor */
+.arc-reactor-wrap {
   position: relative;
   width: 200px;
   height: 200px;
@@ -300,51 +301,80 @@ body {
   justify-content: center;
   margin-bottom: 30px;
 }
-.ai-orb {
+.arc-reactor {
   position: relative;
-  width: 100%; height: 100%;
-  display: flex; align-items: center; justify-content: center;
-}
-.orb-core {
-  width: 90px; height: 90px;
-  background: radial-gradient(circle, #ffffff 0%, var(--accent-color) 70%, #1e3a8a 100%);
+  width: 140px;
+  height: 140px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   border-radius: 50%;
-  box-shadow: 0 0 40px var(--accent-glow), inset 0 0 20px rgba(255,255,255,0.8);
-  z-index: 3;
-  animation: orbBreathe 4s ease-in-out infinite;
+  box-shadow: 0 0 50px rgba(59, 130, 246, 0.4), inset 0 0 20px rgba(59, 130, 246, 0.3);
+  background: rgba(10, 25, 50, 0.5);
 }
-.orb-glow-1, .orb-glow-2 {
+.reactor-ring-outer {
   position: absolute;
+  width: 130px;
+  height: 130px;
+  border: 4px solid rgba(136, 192, 255, 0.4);
   border-radius: 50%;
-  filter: blur(30px);
-  z-index: 1;
+  border-top-color: #3b82f6;
+  border-bottom-color: #3b82f6;
+  animation: spin 6s linear infinite;
 }
-.orb-glow-1 {
-  width: 140px; height: 140px;
-  background: conic-gradient(from 0deg, var(--accent-color), #8b5cf6, var(--accent-color));
-  animation: spin 5s linear infinite;
-  opacity: 0.7;
+.reactor-ring-inner {
+  position: absolute;
+  width: 100px;
+  height: 100px;
+  border: 2px dashed rgba(136, 192, 255, 0.6);
+  border-radius: 50%;
+  animation: spin 4s linear infinite reverse;
 }
-.orb-glow-2 {
-  width: 180px; height: 180px;
-  background: conic-gradient(from 180deg, #ec4899, #8b5cf6, #3b82f6, #ec4899);
-  animation: spin 8s linear infinite reverse;
-  opacity: 0.4;
-  z-index: 0;
+.reactor-core {
+  position: absolute;
+  width: 60px;
+  height: 60px;
+  background: radial-gradient(circle, #ffffff 0%, #93c5fd 40%, #3b82f6 80%, #1e3a8a 100%);
+  border-radius: 50%;
+  box-shadow: 0 0 40px #60a5fa, inset 0 0 20px #ffffff;
+  animation: reactorPulse 3s ease-in-out infinite;
+  z-index: 5;
+}
+.reactor-marks {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  animation: spin 12s linear infinite;
+}
+.reactor-marks .mark {
+  position: absolute;
+  width: 6px;
+  height: 16px;
+  background: rgba(147, 197, 253, 0.8);
+  top: 5px;
+  left: 50%;
+  transform-origin: 50% 65px; /* Half of 130px */
+  border-radius: 2px;
+  box-shadow: 0 0 10px #3b82f6;
+}
+.mark.m1 { transform: translateX(-50%) rotate(0deg); }
+.mark.m2 { transform: translateX(-50%) rotate(60deg); }
+.mark.m3 { transform: translateX(-50%) rotate(120deg); }
+.mark.m4 { transform: translateX(-50%) rotate(180deg); }
+.mark.m5 { transform: translateX(-50%) rotate(240deg); }
+.mark.m6 { transform: translateX(-50%) rotate(300deg); }
+
+.is-listening .reactor-core {
+  animation: reactorListen 0.2s ease-in-out infinite alternate;
 }
 
-/* Add an active listening class that JS can trigger on waveform container if needed, or we just rely on orb */
-.is-listening .orb-core {
-  animation: orbListen 0.5s ease-in-out infinite alternate;
+@keyframes reactorPulse {
+  0%, 100% { box-shadow: 0 0 40px #60a5fa, inset 0 0 20px #ffffff; transform: scale(1); }
+  50% { box-shadow: 0 0 60px #93c5fd, inset 0 0 25px #ffffff; transform: scale(1.05); }
 }
-
-@keyframes orbBreathe {
-  0%, 100% { transform: scale(1); }
-  50% { transform: scale(1.05); }
-}
-@keyframes orbListen {
-  0% { transform: scale(1); box-shadow: 0 0 40px var(--accent-glow); }
-  100% { transform: scale(1.15); box-shadow: 0 0 80px rgba(139, 92, 246, 0.8); }
+@keyframes reactorListen {
+  0% { transform: scale(1); box-shadow: 0 0 50px #3b82f6; }
+  100% { transform: scale(1.15); box-shadow: 0 0 80px #93c5fd, inset 0 0 30px #ffffff; }
 }
 @keyframes spin { 100% { transform: rotate(360deg); } }
 
@@ -372,6 +402,17 @@ body {
   min-height: 40px;
   text-align: center;
   max-width: 600px;
+  max-height: 30vh;
+  overflow-y: auto;
+  padding: 0 10px;
+}
+
+.response-area::-webkit-scrollbar {
+  width: 4px;
+}
+.response-area::-webkit-scrollbar-thumb {
+  background: rgba(255,255,255,0.2);
+  border-radius: 4px;
 }
 #responseArea {
   font-size: 18px;

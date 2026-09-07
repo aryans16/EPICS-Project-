@@ -7,13 +7,13 @@ const VoiceEngine = (() => {
   let onResultCallback = null;
   let onStatusCallback = null;
   let selectedVoice = null;
-  let currentLang = 'en-US';
+  let currentLang = 'en-IN';
   let handsFreeMode = false;
   let pausedForSpeech = false;
 
   // Supported languages
   const LANGUAGES = {
-    'en-US': { name: 'English', flag: '🇺🇸' },
+    'en-IN': { name: 'English (India)', flag: '🇮🇳' },
     'hi-IN': { name: 'Hindi', flag: '🇮🇳' },
     'es-ES': { name: 'Spanish', flag: '🇪🇸' },
     'fr-FR': { name: 'French', flag: '🇫🇷' },
@@ -96,11 +96,28 @@ const VoiceEngine = (() => {
     if (!voices) voices = synth.getVoices();
     const langPrefix = lang.split('-')[0];
 
-    // Try exact match first, then prefix match
-    selectedVoice = voices.find(v => v.lang === lang)
-      || voices.find(v => v.lang.startsWith(langPrefix))
-      || voices.find(v => v.lang.startsWith('en'))
-      || voices[0];
+    // List of high-quality Indian voices to look for
+    const premiumIndianVoices = [
+      'Microsoft Neerja', // Edge - Great English (India)
+      'Microsoft Prabhat', // Edge - Male English (India)
+      'Microsoft Swara', // Edge - Hindi
+      'Microsoft Madhur', // Edge - Male Hindi
+      'Google हिन्दी', // Chrome - Hindi
+      'Google English (India)' // Chrome - English (India)
+    ];
+
+    // 1. Try to find a premium voice first
+    selectedVoice = voices.find(v => v.lang === lang && premiumIndianVoices.some(name => v.name.includes(name)));
+    
+    // 2. If no premium voice, fallback to exact language match (like 'en-IN' or 'hi-IN')
+    if (!selectedVoice) {
+      selectedVoice = voices.find(v => v.lang === lang);
+    }
+    
+    // 3. Fallback to generic prefix match
+    if (!selectedVoice) {
+      selectedVoice = voices.find(v => v.lang.startsWith(langPrefix)) || voices.find(v => v.lang.startsWith('en')) || voices[0];
+    }
   }
 
   function setLanguage(langCode) {
@@ -176,8 +193,11 @@ const VoiceEngine = (() => {
       recognition.abort();
       isListening = false;
     }
-    // Fix pronunciation for Aryan (Hinglish/Indian accent tweak)
-    let spokenText = text.replace(/\bAryan\b/gi, 'Aar-yun');
+    // Clean text to prevent TTS from spelling out ALL CAPS words letter-by-letter
+    let spokenText = text
+      .replace(/[*#_`~]/g, '') // Remove markdown formatting
+      .toLowerCase()           // Lowercase stops the TTS from treating words as acronyms
+      .replace(/\baryan\b/gi, 'AH-ryun');
     const utter = new SpeechSynthesisUtterance(spokenText);
     pickVoiceForLang(currentLang);
     if (selectedVoice) utter.voice = selectedVoice;
