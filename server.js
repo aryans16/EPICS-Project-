@@ -24,8 +24,8 @@ let wakeModePowerRequest = null;
 const wakeModePowerClients = new Set();
 const ACCESS_PASSWORD = process.env.JARVIS_ACCESS_PASSWORD;
 const MONITOR_TOKEN = process.env.JARVIS_MONITOR_TOKEN;
-if (!ACCESS_PASSWORD) throw new Error('JARVIS_ACCESS_PASSWORD must be set in .env before starting Jarvis.');
-if (!MONITOR_TOKEN) throw new Error('JARVIS_MONITOR_TOKEN must be set in .env before starting Jarvis.');
+if (!ACCESS_PASSWORD) throw new Error('JARVIS_ACCESS_PASSWORD must be set in .env before starting Jarvis. Run "npm run setup" to generate .env.');
+if (!MONITOR_TOKEN) throw new Error('JARVIS_MONITOR_TOKEN must be set in .env before starting Jarvis. Run "npm run setup" to generate .env.');
 
 function constantTimeEquals(expectedValue, suppliedValue) {
   if (!expectedValue || !suppliedValue) return false;
@@ -92,17 +92,26 @@ function requireAuthentication(req, res, next) {
 }
 
 // Setup Web Push
-webpush.setVapidDetails(
-  'mailto:your-email@example.com',
-  process.env.VAPID_PUBLIC_KEY,
-  process.env.VAPID_PRIVATE_KEY
-);
+const VAPID_PUBLIC_KEY = (process.env.VAPID_PUBLIC_KEY || '').trim();
+const VAPID_PRIVATE_KEY = (process.env.VAPID_PRIVATE_KEY || '').trim();
+const VAPID_SUBJECT = (process.env.VAPID_SUBJECT || 'mailto:jarvis@localhost').trim();
+let pushEnabled = false;
+if (VAPID_PUBLIC_KEY && VAPID_PRIVATE_KEY) {
+  try {
+    webpush.setVapidDetails(VAPID_SUBJECT, VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY);
+    pushEnabled = true;
+  } catch (err) {
+    console.warn('[Push] Invalid VAPID configuration; Web Push alerts disabled:', err.message);
+  }
+} else {
+  console.warn('[Push] VAPID keys are not set in .env. Run "npm run setup" to enable Web Push alerts.');
+}
 
 // Push subscriptions storage
 const SUBSCRIPTION_FILE = path.join(__dirname, 'subscriptions.json');
 function getSubscriptions() {
   if (fs.existsSync(SUBSCRIPTION_FILE)) {
-    return JSON.parse(fs.readFileSync(SUBSCRIPTION_FILE));
+    return JSON.parse(fs.readFileSync(SUBSCRIPTION_FILE, 'utf8'));
   }
   return [];
 }
@@ -113,10 +122,22 @@ function saveSubscription(sub) {
     fs.writeFileSync(SUBSCRIPTION_FILE, JSON.stringify(subs, null, 2));
   }
 }
+function removeSubscription(endpoint) {
+  const subs = getSubscriptions().filter(s => s.endpoint !== endpoint);
+  fs.writeFileSync(SUBSCRIPTION_FILE, JSON.stringify(subs, null, 2));
+}
 function notifyAll(payload) {
+  if (!pushEnabled) return;
   const subs = getSubscriptions();
+  const message = JSON.stringify(payload);
   subs.forEach(sub => {
-    webpush.sendNotification(sub, JSON.stringify(payload)).catch(err => console.error('Push error:', err));
+    webpush.sendNotification(sub, message).catch(err => {
+      if (err && (err.statusCode === 404 || err.statusCode === 410)) {
+        removeSubscription(sub.endpoint);
+      } else {
+        console.error('Push error:', err);
+      }
+    });
   });
 }
 
@@ -130,9 +151,13 @@ setTimeout(() => {
 }, 5000); // 5 sec delay to ensure network is up
 
 // Initialize Google Generative AI
-const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
+const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || '').trim();
+const genAI = GEMINI_API_KEY ? new GoogleGenerativeAI(GEMINI_API_KEY) : null;
 // Note: We use the exact model string we used on the frontend
-const model = genAI.getGenerativeModel({ model: "gemini-flash-lite-latest" });
+const model = genAI ? genAI.getGenerativeModel({ model: "gemini-flash-lite-latest" }) : null;
+if (!model) {
+  console.warn('[Gemini] GEMINI_API_KEY is not set in .env. AI chat will stay unavailable until configured.');
+}
 
 app.use(requireAuthentication);
 app.use(express.json());
@@ -242,6 +267,9 @@ function takeScreenshot() {
 
 app.post('/api/chat', async (req, res) => {
   try {
+    if (!model) {
+      return res.status(503).json({ error: 'GEMINI_API_KEY is not configured in .env. Add your key and restart Jarvis.' });
+    }
     const { history, message, systemInstruction } = req.body;
 
     // Convert history format to match Google Generative AI SDK format
@@ -574,11 +602,16 @@ app.get('/api/system', (req, res) => {
 });
 
 app.get('/api/vapidPublicKey', (req, res) => {
-  res.send(process.env.VAPID_PUBLIC_KEY);
+  if (!pushEnabled) return res.status(503).send('Push notifications are not configured on the server.');
+  res.send(VAPID_PUBLIC_KEY);
 });
 
 app.post('/api/subscribe', (req, res) => {
+  if (!pushEnabled) return res.status(503).json({ error: 'Push notifications are not configured on the server.' });
   const subscription = req.body;
+  if (!subscription || typeof subscription.endpoint !== 'string' || !subscription.endpoint) {
+    return res.status(400).json({ error: 'Invalid push subscription.' });
+  }
   saveSubscription(subscription);
   res.status(201).json({});
 });

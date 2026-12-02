@@ -1,10 +1,15 @@
 $projectDir = $PSScriptRoot
 $envFile = Join-Path $projectDir '.env'
-$tokenLine = Get-Content -LiteralPath $envFile | Where-Object { $_ -match '^JARVIS_MONITOR_TOKEN=' } | Select-Object -First 1
+if (-not (Test-Path -LiteralPath $envFile)) { throw '.env file is missing. Run "npm run setup" first.' }
+$envLines = Get-Content -LiteralPath $envFile
+$tokenLine = $envLines | Where-Object { $_ -match '^JARVIS_MONITOR_TOKEN=' } | Select-Object -First 1
 if (-not $tokenLine) { throw 'JARVIS_MONITOR_TOKEN is missing from .env.' }
 $monitorToken = $tokenLine.Substring('JARVIS_MONITOR_TOKEN='.Length).Trim().Trim('"').Trim("'")
+$portLine = $envLines | Where-Object { $_ -match '^PORT=' } | Select-Object -First 1
+$port = if ($portLine) { $portLine.Substring('PORT='.Length).Trim().Trim('"').Trim("'") } else { '3000' }
+if (-not $port) { $port = '3000' }
 $headers = @{ 'X-Jarvis-Monitor-Token' = $monitorToken }
-$url = 'http://127.0.0.1:3000/api/system-event'
+$url = "http://127.0.0.1:$port/api/system-event"
 
 function Notify-Jarvis([string]$eventTitle) {
     try {

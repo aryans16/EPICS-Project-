@@ -1,7 +1,8 @@
 {
   "scripts": {
+    "setup": "node setup.js",
     "start": "node server.js",
-    "start:remote": "npx localtunnel --port 3000 --local-host 127.0.0.1 --subdomain jarvis-system"
+    "start:remote": "node tunnel.js"
   },
   "dependencies": {
     "@google/generative-ai": "^0.24.1",

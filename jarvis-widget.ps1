@@ -32,7 +32,16 @@ try {
 
   $workArea = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
   $form.Location = [System.Drawing.Point]::new([Math]::Max(0, $workArea.Right - 104), [Math]::Max(0, $workArea.Bottom - 100))
-  $launchUrl = 'http://127.0.0.1:3000/?wake=1'
+  $envFile = Join-Path $PSScriptRoot '.env'
+  $port = '3000'
+  if (Test-Path -LiteralPath $envFile) {
+    $portLine = Get-Content -LiteralPath $envFile | Where-Object { $_ -match '^PORT=' } | Select-Object -First 1
+    if ($portLine) {
+      $parsedPort = $portLine.Substring('PORT='.Length).Trim().Trim('"').Trim("'")
+      if ($parsedPort) { $port = $parsedPort }
+    }
+  }
+  $launchUrl = "http://127.0.0.1:${port}/?wake=1"
   $browserPath = @(
     (Get-Process chrome -ErrorAction SilentlyContinue | Where-Object Path | Select-Object -First 1 -ExpandProperty Path),
     "$env:ProgramFiles\Google\Chrome\Application\chrome.exe",
