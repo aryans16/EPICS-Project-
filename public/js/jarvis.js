@@ -2,9 +2,29 @@
 const Jarvis = (() => {
   let awake = true;
   let conversationHistory = [];
-  let userName = localStorage.getItem('jarvis_username') || 'sir';
-  let memory = JSON.parse(localStorage.getItem('jarvis_memory') || '[]');
-  let actionLog = JSON.parse(localStorage.getItem('jarvis_action_log') || '[]');
+  let userName = 'sir';
+  let wakeConversationActive = false;
+  let wakeModeKeepAwakeRequested = false;
+  let localityGraphHideTimer = null;
+  try { userName = localStorage.getItem('jarvis_username') || 'sir'; } catch (e) {
+    console.warn('Could not read saved username:', e);
+  }
+  let memory = [];
+  try {
+    const rawMem = localStorage.getItem('jarvis_memory');
+    memory = rawMem && rawMem !== 'undefined' ? JSON.parse(rawMem) : [];
+    if (!Array.isArray(memory)) memory = [];
+  } catch {
+    memory = [];
+  }
+  let actionLog = [];
+  try {
+    const rawLog = localStorage.getItem('jarvis_action_log');
+    actionLog = rawLog && rawLog !== 'undefined' ? JSON.parse(rawLog) : [];
+    if (!Array.isArray(actionLog)) actionLog = [];
+  } catch {
+    actionLog = [];
+  }
   let pendingConfirmation = null;
 
   // ── PERSONALITY CONTEXT sent to Gemini ──
@@ -75,6 +95,10 @@ Today's date is ${new Date().toLocaleDateString('en-IN', { weekday: 'long', year
     { intent: 'age', patterns: [/how old|your age|umra|उम्र|何歳|몇 살|quel âge|wie alt/i] },
     // Jokes about AI
     { intent: 'ai_joke', patterns: [/\bare you (real|human|alive|conscious|sentient)\b|\bdo you (have feelings|have emotions)\b|kya tum real/i] },
+    // Community civic issue summaries
+    { intent: 'social_intelligence', patterns: [/biggest problem|main problem|most common (?:local )?problem|top (?:local )?issues?|community issues?|civic complaints?|problems? in my (?:locali?ty|area|neighbou?rhood)|issues? in my (?:locali?ty|area|neighbou?rhood)/i] },
+    // Madhya Pradesh AQI comparison
+    { intent: 'aqi_comparison', patterns: [/\b(?:aqi|air quality|pollution level)\b/i] },
     // Wikipedia/What is
     { intent: 'wiki', patterns: [/who is|what is|what are|tell me about|explain|define|describe|bata|batao|बताओ|बताइए|kya hai|kaun hai|क्या है|कौन है|とは|って何|について|은 무엇|는 누구/i] },
     // Calculator
@@ -130,6 +154,23 @@ Today's date is ${new Date().toLocaleDateString('en-IN', { weekday: 'long', year
       }
     }
     return 'unknown';
+  }
+
+  function extractWhatsAppSendRequest(input) {
+    const text = String(input || '').trim();
+    const recipientFirst = text.match(/\b(?:send|text|message)\s+(?:(?:a|the)\s+)?(?:(?:whatsapp\s+)?message\s+)?to\s+(.+?)\s+(?:saying|that says)\s+(.+?)(?:\s+(?:on|via)\s+whatsapp)?[.!?]*$/i);
+    const contentFirst = text.match(/\b(?:send|text|message)\s+(?:(?:a|the)\s+)?(?:(?:whatsapp\s+)?message\s+)?(.+?)\s+to\s+(.+?)(?:\s+(?:on|via)\s+whatsapp)?[.!?]*$/i);
+    const match = recipientFirst
+      ? { recipient: recipientFirst[1], message: recipientFirst[2] }
+      : contentFirst
+        ? { message: contentFirst[1], recipient: contentFirst[2] }
+        : null;
+    if (!match) return null;
+
+    const message = match.message.trim().replace(/^["']|["']$/g, '');
+    const recipient = match.recipient.trim().replace(/^(?:the\s+)?(?:contact\s+)?/i, '');
+    if (!message || !recipient || /^whatsapp$/i.test(recipient)) return null;
+    return { message, recipient };
   }
 
   // ── EXTRACT ENTITIES ──
@@ -231,6 +272,249 @@ Today's date is ${new Date().toLocaleDateString('en-IN', { weekday: 'long', year
     }).join('. ');
   }
 
+  async function getLocalityIssueReport(input) {
+    const explicitPlace = String(input || '').match(/\b(?:in|for)\s+(.+?)(?:[?.!]|$)/i)?.[1]?.trim();
+    const genericPlace = /^(?:my\s+)?(?:locali?ty|area|neighbou?rhood|community)$/i;
+    let locality = explicitPlace && !genericPlace.test(explicitPlace) ? explicitPlace : '';
+    if (!locality) {
+      try { locality = localStorage.getItem('jarvis_locality') || 'New Delhi'; }
+      catch { locality = 'New Delhi'; }
+    }
+
+    try {
+      const response = await fetch('/api/locality-report', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ locality })
+      });
+      const report = await response.json();
+      if (!response.ok) return report.error || 'I could not create the locality report.';
+      showLocalityGraph(report);
+      if (!report.issues?.length) return `${report.locality}: No reports are loaded for this place yet.`;
+
+      const topIssue = report.issues[0];
+      if (report.is_demo) {
+        return `${topIssue.category} is the most listed demo issue, with ${topIssue.reports} sample records. This is synthetic data, not verified complaints.`;
+      }
+      return `Official documents flag ${topIssue.category} as a concern in ${report.locality}. These dated sources do not show live complaint counts.`;
+    } catch (error) {
+      console.error('Locality report request failed:', error);
+      return 'I could not reach the locality analyzer. Check that Jarvis and Python 3 are available.';
+    }
+  }
+
+  async function getAqiComparison() {
+    try {
+      const response = await fetch('/api/aqi/madhya-pradesh');
+      const report = await response.json();
+      if (!response.ok) return report.error || 'Live AQI readings are temporarily unavailable.';
+      showLocalityGraph(report);
+      const available = (report.cities || []).filter(city => Number.isFinite(city.aqi));
+      if (!available.length) return 'No current AQI station readings are available for Bhopal, Indore, or Ujjain.';
+      const summary = available.map(city => `${city.city} ${city.aqi}`).join(', ');
+      return `Latest CPCB station-average AQI: ${summary}. These snapshot readings can vary by station.`;
+    } catch (error) {
+      console.error('AQI comparison request failed:', error);
+      return 'I could not load the AQI readings. Check your connection and try again.';
+    }
+  }
+
+  function showLocalityGraph(report) {
+    const center = document.querySelector('.center-area');
+    const graph = document.getElementById('localityGraph');
+    const title = document.getElementById('localityGraphTitle');
+    const note = document.getElementById('localityGraphNote');
+    const stats = document.getElementById('localityGraphStats');
+    const bars = document.getElementById('localityGraphBars');
+    const locations = document.getElementById('localityGraphLocations');
+    const solution = document.getElementById('localityGraphSolution');
+    const sources = document.getElementById('localityGraphSources');
+    if (!center || !graph || !stats || !bars || !locations || !solution || !sources) return;
+
+    clearTimeout(localityGraphHideTimer);
+    graph.classList.remove('is-visible');
+    graph.classList.toggle('aqi-mode', report.view === 'aqi');
+    center.classList.add('chart-mode');
+    graph.hidden = false;
+    requestAnimationFrame(() => graph.classList.add('is-visible'));
+    const eyebrow = graph.querySelector('.locality-graph-eyebrow');
+    if (report.view === 'aqi') {
+      eyebrow.textContent = 'AIR QUALITY · MADHYA PRADESH';
+      title.textContent = 'Bhopal · Indore · Ujjain AQI';
+      const updated = report.generatedAt ? new Date(report.generatedAt).toLocaleString() : 'time unavailable';
+      note.textContent = `CPCB station snapshot · generated ${updated} · hourly mirror; station coverage varies.`;
+    } else {
+      eyebrow.textContent = 'LOCALITY SNAPSHOT';
+      title.textContent = `${report.locality} · Issue snapshot`;
+      note.textContent = report.is_demo
+        ? `DEMO SAMPLE · ${report.report_count} illustrative records; not verified local complaints.`
+        : `DOCUMENT BASED · ${report.report_count} loaded record(s); not live complaint counts or a ranking of every local issue.`;
+    }
+    stats.replaceChildren();
+    bars.replaceChildren();
+    locations.replaceChildren();
+    sources.replaceChildren();
+    solution.textContent = '';
+
+    if (report.view === 'aqi') {
+      const cities = report.cities || [];
+      const available = cities.filter(city => Number.isFinite(city.aqi));
+      const stationCount = available.reduce((sum, city) => sum + (Number(city.stations) || 0), 0);
+      const average = available.length
+        ? Math.round(available.reduce((sum, city) => sum + city.aqi, 0) / available.length)
+        : '—';
+      const aqiStats = [['CITIES REPORTING', available.length], ['MEAN CITY AQI', average], ['REPORTING STATIONS', stationCount]];
+      for (const [index, [label, value]] of aqiStats.entries()) {
+        const card = document.createElement('div');
+        card.className = 'locality-stat-card';
+        card.style.setProperty('--stat-delay', `${index * 75}ms`);
+        const number = document.createElement('strong');
+        number.textContent = value;
+        const caption = document.createElement('span');
+        caption.textContent = label;
+        card.append(number, caption);
+        stats.appendChild(card);
+      }
+      for (const [index, city] of cities.entries()) {
+        const row = document.createElement('div');
+        row.className = 'locality-graph-row';
+        row.style.setProperty('--bar-width', city.aqi == null ? '0%' : `${Math.max(7, (city.aqi / 500) * 100)}%`);
+        const name = document.createElement('span');
+        name.className = 'locality-graph-category';
+        name.textContent = city.city;
+        const track = document.createElement('span');
+        track.className = 'locality-graph-track';
+        track.setAttribute('role', 'img');
+        track.setAttribute('aria-label', city.aqi == null ? 'No AQI reading' : `AQI ${city.aqi}, ${city.stations} reporting stations`);
+        const fill = document.createElement('span');
+        fill.className = 'locality-graph-fill';
+        fill.style.animationDelay = `${index * 110}ms`;
+        track.appendChild(fill);
+        const value = document.createElement('span');
+        value.className = 'locality-graph-value';
+        value.textContent = city.aqi == null ? 'No reading' : `AQI ${city.aqi}`;
+        row.append(name, track, value);
+        bars.appendChild(row);
+      }
+      const locationLabel = document.createElement('p');
+      locationLabel.className = 'locality-graph-section-label';
+      locationLabel.textContent = 'Monitoring stations';
+      locations.appendChild(locationLabel);
+      for (const city of cities) {
+        for (const station of city.stationNames || []) {
+          const chip = document.createElement('span');
+          chip.className = 'locality-location-chip';
+          chip.textContent = `${city.city}: ${station}`;
+          locations.appendChild(chip);
+        }
+      }
+      solution.textContent = 'City AQI is the average of reporting CPCB stations; individual locations can differ. Higher numbers indicate more polluted air.';
+      for (const source of [report.source, { title: 'Official CPCB AQI dashboard', url: 'https://airquality.cpcb.gov.in/AQI_India/' }].filter(Boolean)) {
+        const link = document.createElement('a');
+        link.className = 'locality-graph-source';
+        link.href = source.url;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.textContent = source.title;
+        sources.appendChild(link);
+      }
+      return;
+    }
+
+    const issueRows = report.issues || [];
+    const areaNames = new Set(issueRows.flatMap(issue => (issue.locations || []).map(item => item.area)));
+    const sourceUrls = new Set(issueRows.flatMap(issue => (issue.sources || []).map(source => source.url)));
+    const statValues = [
+      [report.is_demo ? 'SAMPLE RECORDS' : 'SOURCE RECORDS', report.report_count || 0],
+      ['ISSUE TYPES', issueRows.length],
+      ['NAMED AREAS', areaNames.size],
+      ['SOURCE LINKS', sourceUrls.size]
+    ];
+    for (const [index, [label, value]] of statValues.entries()) {
+      const card = document.createElement('div');
+      card.className = 'locality-stat-card';
+      card.style.setProperty('--stat-delay', `${index * 75}ms`);
+      const number = document.createElement('strong');
+      number.textContent = value;
+      const caption = document.createElement('span');
+      caption.textContent = label;
+      card.append(number, caption);
+      stats.appendChild(card);
+    }
+
+    if (!report.issues?.length) {
+      const empty = document.createElement('p');
+      empty.className = 'locality-graph-empty';
+      empty.textContent = 'No reports are loaded for this locality yet. Add sourced public records to the civic data file.';
+      bars.appendChild(empty);
+      return;
+    }
+
+    const maximum = Math.max(1, ...report.issues.map(issue => Number(issue.reports) || 0));
+    for (const [index, issue] of report.issues.slice(0, 6).entries()) {
+      const row = document.createElement('div');
+      row.className = 'locality-graph-row';
+      row.style.setProperty('--bar-width', `${Math.max(7, (Number(issue.reports) / maximum) * 100)}%`);
+      const category = document.createElement('span');
+      category.className = 'locality-graph-category';
+      category.textContent = issue.category;
+      const track = document.createElement('span');
+      track.className = 'locality-graph-track';
+      track.setAttribute('role', 'img');
+      const unit = report.is_demo ? 'sample' : 'source record';
+      const countLabel = `${issue.reports} ${unit}${issue.reports === 1 ? '' : 's'}`;
+      track.setAttribute('aria-label', countLabel);
+      const fill = document.createElement('span');
+      fill.className = 'locality-graph-fill';
+      fill.style.animationDelay = `${index * 90}ms`;
+      track.appendChild(fill);
+      const value = document.createElement('span');
+      value.className = 'locality-graph-value';
+      value.textContent = countLabel;
+      row.append(category, track, value);
+      bars.appendChild(row);
+    }
+
+    const locationLabel = document.createElement('p');
+    locationLabel.className = 'locality-graph-section-label';
+    locationLabel.textContent = report.is_demo ? 'Example areas' : 'Locations named in source';
+    locations.appendChild(locationLabel);
+    for (const item of report.issues[0].locations || []) {
+      const chip = document.createElement('span');
+      chip.className = 'locality-location-chip';
+      chip.textContent = item.area;
+      locations.appendChild(chip);
+    }
+
+    solution.textContent = `Possible response: ${report.issues[0].possible_solution}`;
+    for (const source of report.issues[0].sources || []) {
+      const link = document.createElement('a');
+      link.className = 'locality-graph-source';
+      link.href = source.url;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      const year = source.date ? ` · ${String(source.date).slice(0, 4)}` : '';
+      link.textContent = `${source.title}${year}`;
+      sources.appendChild(link);
+    }
+  }
+
+  function restoreArcReactor() {
+    const center = document.querySelector('.center-area');
+    const graph = document.getElementById('localityGraph');
+    if (!graph || graph.hidden) {
+      center?.classList.remove('chart-mode');
+      return;
+    }
+    clearTimeout(localityGraphHideTimer);
+    graph.classList.remove('is-visible');
+    localityGraphHideTimer = window.setTimeout(() => {
+      graph.hidden = true;
+      center?.classList.remove('chart-mode');
+      localityGraphHideTimer = null;
+    }, 1100);
+  }
+
   function isConfirmation(text) {
     return /\b(confirm|yes|yeah|yep|do it|proceed|okay|ok|haan|ha)\b/i.test(text);
   }
@@ -251,7 +535,12 @@ Today's date is ${new Date().toLocaleDateString('en-IN', { weekday: 'long', year
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action, target, confirmed: Boolean(options.confirmed) })
       });
-      const data = await res.json();
+      const responseText = await res.text();
+      let data = {};
+      try { data = responseText ? JSON.parse(responseText) : {}; }
+      catch { data = { error: 'Jarvis returned an unreadable response.' }; }
+
+      if (res.status === 401) return 'Your Jarvis sign-in expired. Sign in again, then retry the command.';
 
       if (data.requiresConfirmation) {
         return requestConfirmation(action, target, `${data.message}, ${userName}. Say "confirm" to continue or "cancel" to stop.`);
@@ -265,11 +554,14 @@ Today's date is ${new Date().toLocaleDateString('en-IN', { weekday: 'long', year
         ? `System info: ${Object.entries(data.message).map(([key, value]) => `${key} ${value}`).join(', ')}`
         : data.message;
 
-      logAction(action, target, message);
+      const logTarget = target && typeof target === 'object'
+        ? `${target.recipient || ''}: ${target.message || ''}`.trim()
+        : target;
+      logAction(action, logTarget, message);
       return `${message}, ${userName}.`;
     } catch (e) {
       console.error('Execute error', e);
-      return `I'm having trouble with ${action}, ${userName}.`;
+      return `I couldn't reach Jarvis to ${action}. Check that Jarvis is running and that you're signed in.`;
     }
   }
 
@@ -330,7 +622,7 @@ Today's date is ${new Date().toLocaleDateString('en-IN', { weekday: 'long', year
         if (/angry|stressed|frustrated/i.test(text)) return `Take a deep breath, ${n}. I'm here to help make things easier. What's stressing you out?`;
         return `I hear you, ${n}. Tell me more — I'm listening!`;
       },
-      help: [`${n}, I can do a LOT! I can chat by text or voice, listen in wake mode, open apps and websites, search Google, play YouTube music, control volume and brightness, take screenshots, copy text to your clipboard, remember facts about you, show my action log, set timers, take notes, calculate, convert units, check weather, and answer with my AI brain. For risky power actions like sleep, restart, or shutdown, I'll ask for confirmation first.`],
+      help: [`${n}, I can chat by text or voice, open apps and websites including WhatsApp, send a WhatsApp message to a named chat after you confirm it, search Google, play YouTube music, control volume and brightness, take screenshots, copy text to your clipboard, remember facts about you, show my action log, set timers, take notes, calculate, convert units, check weather, and answer with my AI brain. For risky power actions like sleep, restart, or shutdown, I'll ask for confirmation first.`],
       story: [`Alright ${n}, here's a quick one: A young developer built an AI called Jarvis. One day, Jarvis became so smart, it started telling the developer what to do. And they lived efficiently ever after. 😄`, `Once upon a time, ${n}, Tony Stark built the world's greatest AI. Then Aryan built me — and honestly? I think we're tied.`],
       riddle: [`Here's one, ${n}: I speak without a mouth and hear without ears, I have no body but come alive with the wind. What am I? — An echo! 🎉`, `Try this, ${n}: The more you take, the more you leave behind. What am I? — Footsteps! Did you get it?`],
       news: [`I don't have live news access yet, ${n}, but I can open Google News for you! Shall I?`],
@@ -386,8 +678,20 @@ Today's date is ${new Date().toLocaleDateString('en-IN', { weekday: 'long', year
       return `I'm in sleep mode. Say "Hey Jarvis" to wake me!`;
     }
 
+    const whatsappRequest = extractWhatsAppSendRequest(input);
+    if (whatsappRequest) {
+      const { recipient, message } = whatsappRequest;
+      return requestConfirmation(
+        'whatsappSend',
+        { recipient, message },
+        `Send "${message}" to ${recipient} on WhatsApp? Say confirm to send or cancel to stop.`
+      );
+    }
+
     // 2. Strict System Commands (Functional only)
     if (intent === 'set_name') return handleSetName(text);
+    if (intent === 'aqi_comparison') return await getAqiComparison();
+    if (intent === 'social_intelligence') return await getLocalityIssueReport(input);
     if (intent === 'time') return `It's ${Commands.getTime()}, ${userName}.`;
     if (intent === 'date') return `Today is ${Commands.getDate()}, ${userName}.`;
 
@@ -563,6 +867,26 @@ Today's date is ${new Date().toLocaleDateString('en-IN', { weekday: 'long', year
     document.getElementById('sendBtn')?.addEventListener('click', submitTextInput);
     document.getElementById('micBtn')?.addEventListener('click', toggleMic);
     document.getElementById('wakeBtn')?.addEventListener('click', toggleWakeMode);
+    document.getElementById('localityGraphClose')?.addEventListener('click', restoreArcReactor);
+    if (typeof socket !== 'undefined' && socket) {
+      socket.on('connect', () => {
+        if (wakeModeKeepAwakeRequested && VoiceEngine.isHandsFree()) setWakeModeKeepAwake(true);
+      });
+    }
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && VoiceEngine.isHandsFree()) {
+        VoiceEngine.resumeHandsFree();
+      }
+    });
+    window.addEventListener('focus', () => {
+      if (VoiceEngine.isHandsFree()) {
+        VoiceEngine.resumeHandsFree();
+        setWakeModeKeepAwake(true);
+      }
+    });
+    window.addEventListener('pagehide', () => {
+      if (VoiceEngine.isHandsFree()) setWakeModeKeepAwake(false);
+    });
     if (!voiceReady) {
       const micBtn = document.getElementById('micBtn');
       if (micBtn) {
@@ -576,12 +900,44 @@ Today's date is ${new Date().toLocaleDateString('en-IN', { weekday: 'long', year
     document.getElementById('closeNotes')?.addEventListener('click', UI.hideNotesModal);
     document.getElementById('clearNotesBtn')?.addEventListener('click', () => { Commands.clearNotes(); UI.hideNotesModal(); });
 
+    // The floating widget can resume wake mode automatically only when the browser
+    // already remembers microphone permission; startup must not prompt for access.
+    if (new URLSearchParams(window.location.search).get('wake') === '1') {
+      window.setTimeout(() => startWakeMode(false, false), 1200);
+    }
+
     // Settings
     document.getElementById('openSettings')?.addEventListener('click', () => {
       UI.showSettingsModal(userName, '');
+      const localityInput = document.getElementById('localityInput');
+      if (localityInput) localityInput.value = localStorage.getItem('jarvis_locality') || 'New Delhi';
     });
     document.getElementById('closeSettings')?.addEventListener('click', UI.hideSettingsModal);
     document.getElementById('saveSettings')?.addEventListener('click', saveNewSettings);
+
+    // 3D Brain Mode & Architecture Explanation (Desktop Only)
+    const arcReactorWrap = document.getElementById('arcReactor');
+    if (arcReactorWrap) {
+      if (window.innerWidth > 768) {
+        arcReactorWrap.style.cursor = 'pointer';
+        arcReactorWrap.title = 'Click to view System Architecture';
+        arcReactorWrap.addEventListener('click', () => {
+          const reactor = arcReactorWrap.querySelector('.arc-reactor');
+          if (!reactor) return;
+          reactor.classList.toggle('brain-mode');
+          // If entering brain mode, explain the architecture
+          if (reactor.classList.contains('brain-mode')) {
+            const archMsg = "Activating Neural Brain Mode. My architecture runs on a Node.js and Express backend, utilizing Socket.io for real-time Web Socket communication. The frontend is built using native JavaScript, HTML, and CSS. My conversational core is powered by Google Gemini AI, and I use the Web Speech API for voice synthesis and recognition. All systems are fully integrated for seamless asynchronous performance.";
+            UI.addChatMessage(archMsg, 'jarvis');
+            VoiceEngine.speak(archMsg);
+          } else {
+            const revertMsg = "Reverting to standard Arc Reactor mode.";
+            UI.addChatMessage(revertMsg, 'jarvis');
+            VoiceEngine.speak(revertMsg);
+          }
+        });
+      }
+    }
 
     bootSequence();
   }
@@ -592,6 +948,8 @@ Today's date is ${new Date().toLocaleDateString('en-IN', { weekday: 'long', year
       userName = nameInput.value.trim() || 'sir';
       localStorage.setItem('jarvis_username', userName);
     }
+    const localityInput = document.getElementById('localityInput');
+    if (localityInput?.value.trim()) localStorage.setItem('jarvis_locality', localityInput.value.trim());
     UI.hideSettingsModal();
     const msg = `Settings updated, ${userName}.`;
     UI.showResponse(msg); UI.addChatMessage(msg, 'jarvis'); VoiceEngine.speak(msg);
@@ -615,12 +973,40 @@ Today's date is ${new Date().toLocaleDateString('en-IN', { weekday: 'long', year
   }
 
   async function bootSequence() {
+    if (new URLSearchParams(window.location.search).get('wake') === '1') {
+      UI.setStatus('idle');
+      return;
+    }
     UI.setStatus('greeting');
     const h = new Date().getHours();
-    const greet = h<12?'Good morning':h<17?'Good afternoon':'Good evening';
+    const greet = h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
     const msg = `Hello sir. ${greet}.`;
-    UI.showResponse(msg); UI.addChatMessage(msg,'jarvis');
-    setTimeout(() => VoiceEngine.speak(msg, () => UI.setStatus('idle')), 600);
+    UI.showResponse(msg);
+    UI.addChatMessage(msg, 'jarvis');
+
+    let spoken = false;
+    const playGreeting = () => {
+      if (spoken) return;
+      spoken = true;
+      VoiceEngine.speak(msg, () => UI.setStatus('idle'));
+    };
+
+    setTimeout(() => {
+      playGreeting();
+      // Ensure status returns to idle even if audio autoplay is delayed/blocked
+      setTimeout(() => {
+        UI.setStatus('idle');
+      }, 3000);
+    }, 500);
+
+    // If browser policy blocked speech on initial page load, unlock and play on first click/key
+    const unlockAudio = () => {
+      playGreeting();
+      document.removeEventListener('click', unlockAudio);
+      document.removeEventListener('keydown', unlockAudio);
+    };
+    document.addEventListener('click', unlockAudio, { once: true });
+    document.addEventListener('keydown', unlockAudio, { once: true });
   }
 
   function submitTextInput() {
@@ -629,7 +1015,7 @@ Today's date is ${new Date().toLocaleDateString('en-IN', { weekday: 'long', year
     if (t) { input.value=''; handleInput(t); }
   }
 
-  function toggleMic() {
+  async function toggleMic() {
     const btn = document.getElementById('micBtn');
     if (!VoiceEngine.isSupported()) {
       UI.showResponse('Voice recognition is not available in this browser. Please use text input instead.');
@@ -638,16 +1024,17 @@ Today's date is ${new Date().toLocaleDateString('en-IN', { weekday: 'long', year
     if (VoiceEngine.isHandsFree()) {
       VoiceEngine.stopListening();
       document.getElementById('wakeBtn')?.classList.remove('active');
+      setWakeModeKeepAwake(false);
     }
     if (VoiceEngine.isListening) {
       VoiceEngine.stopListening();
       btn.classList.remove('listening');
     } else {
-      const started = VoiceEngine.startListening();
+      const started = await VoiceEngine.startListening(true);
       if (started) {
         btn.classList.add('listening');
       } else {
-        UI.showResponse('Unable to start voice recognition. Make sure microphone access is allowed and reload the page.');
+        UI.showResponse('Microphone access is blocked. Allow it for Jarvis in your browser site settings, then reload the page.');
       }
     }
   }
@@ -661,24 +1048,46 @@ Today's date is ${new Date().toLocaleDateString('en-IN', { weekday: 'long', year
 
     if (VoiceEngine.isHandsFree()) {
       VoiceEngine.stopListening();
+      setWakeModeKeepAwake(false);
       btn?.classList.remove('active');
+      wakeConversationActive = false;
       const msg = `Wake mode off, ${userName}.`;
       UI.showResponse(msg);
       UI.addChatMessage(msg, 'jarvis');
       return;
     }
 
+    startWakeMode(true);
+  }
+
+  async function startWakeMode(announce = true, allowPermissionPrompt = true) {
+    const btn = document.getElementById('wakeBtn');
+    if (!VoiceEngine.isSupported()) return;
     btn?.classList.add('active');
-    const msg = `Wake mode online, ${userName}. Say "Hey Jarvis" followed by a command.`;
-    UI.showResponse(msg);
-    UI.addChatMessage(msg, 'jarvis');
-    VoiceEngine.speak(msg, () => {
-      const started = VoiceEngine.startHandsFree();
+    wakeConversationActive = false;
+    const startListening = async () => {
+      const started = await VoiceEngine.startHandsFree(allowPermissionPrompt);
       if (!started) {
         btn?.classList.remove('active');
-        UI.showResponse('Unable to start wake mode. Please allow microphone access and try again.');
+        wakeConversationActive = false;
+        UI.showResponse(allowPermissionPrompt
+          ? 'Microphone access is blocked. Allow it for Jarvis in your browser site settings, then reload the page.'
+          : 'Tap WAKE once to allow microphone access and start hands-free Jarvis.');
+        return false;
       }
-    });
+      setWakeModeKeepAwake(true);
+      return true;
+    };
+    const msg = 'Wake mode online. Say Jarvis and wait for Yes. Give your commands, then say dot by itself when you are finished.';
+    if (announce) {
+      UI.showResponse(msg);
+      UI.addChatMessage(msg, 'jarvis');
+      const started = await startListening();
+      if (started) VoiceEngine.speak(msg);
+    } else {
+      UI.showResponse('Wake mode starting. Say Jarvis, wait for Yes, then speak your command. Say dot by itself when you are finished.');
+      await startListening();
+    }
   }
 
   function handleVoiceStatus(status) {
@@ -687,7 +1096,23 @@ Today's date is ${new Date().toLocaleDateString('en-IN', { weekday: 'long', year
     if (wakeBtn) wakeBtn.classList.toggle('active', VoiceEngine.isHandsFree());
     if (status==='listening') { btn.classList.add('listening'); UI.setWaveActive(true); UI.setStatus('listening'); }
     else if (status==='speaking') { btn.classList.remove('listening'); UI.setWaveActive(false); UI.setStatus('speaking'); }
+    else if (status==='permission-denied') {
+      setWakeModeKeepAwake(false);
+      btn?.classList.remove('listening');
+      wakeBtn?.classList.remove('active');
+      UI.setWaveActive(false);
+      UI.setStatus('idle');
+      UI.showResponse('Microphone access is blocked. Allow it for Jarvis in your browser site settings, then reload the page.');
+    }
     else { btn.classList.remove('listening'); UI.setWaveActive(false); UI.setStatus('idle'); }
+  }
+
+  function setWakeModeKeepAwake(enabled) {
+    wakeModeKeepAwakeRequested = enabled;
+    if (typeof socket === 'undefined' || !socket?.connected) return;
+    socket.timeout(5000).emit('wake-mode-power', enabled, (error, result) => {
+      if (error || result?.error) console.warn('Wake-mode power request failed:', result?.error || error.message);
+    });
   }
 
   function routeVoiceResult(transcript) {
@@ -699,25 +1124,35 @@ Today's date is ${new Date().toLocaleDateString('en-IN', { weekday: 'long', year
       return;
     }
 
-    const wakeMatch = spoken.match(/\b(?:hey\s+)?jarvis\b/i);
-    if (!wakeMatch) return;
-
-    const command = spoken.slice(wakeMatch.index + wakeMatch[0].length).replace(/^[,\s]+/, '').trim();
-    if (!command) {
+    if (!wakeConversationActive) {
+      const wakeMatch = spoken.match(/\b(?:hey\s+)?jarvis\b/i);
+      if (!wakeMatch) return;
+      wakeConversationActive = true;
       VoiceEngine.pauseHandsFreeForCommand?.();
-      const msg = `Yes ${userName}?`;
+      UI.showResponse('Yes?');
+      UI.addChatMessage('Yes?', 'jarvis');
+      VoiceEngine.speak('Yes?');
+      return;
+    }
+
+    if (/^\s*(?:dot|period|full\s*stop|\.)[.!?]*\s*$/i.test(spoken)) {
+      wakeConversationActive = false;
+      VoiceEngine.pauseHandsFreeForCommand?.();
+      const msg = 'Going quiet. Say Jarvis when you need me.';
       UI.showResponse(msg);
       UI.addChatMessage(msg, 'jarvis');
       VoiceEngine.speak(msg);
       return;
     }
 
-    VoiceEngine.pauseHandsFreeForCommand?.();
-    handleInput(command);
+    // Each speech result is a command while the conversation is active.
+    // A standalone “dot” ends the conversation and returns to wake-word listening.
+    handleInput(spoken);
   }
 
   async function handleInput(input) {
     if (!input?.trim()) return;
+    if (detectIntent(input.toLowerCase()) !== 'social_intelligence') restoreArcReactor();
     UI.addChatMessage(input, 'user');
     UI.setStatus('processing');
     const response = await processCommand(input) || `I couldn't produce a response for that, ${userName}.`;
@@ -734,4 +1169,8 @@ Today's date is ${new Date().toLocaleDateString('en-IN', { weekday: 'long', year
   return { init };
 })();
 
-window.addEventListener('DOMContentLoaded', () => Jarvis.init());
+if (document.readyState === 'loading') {
+  window.addEventListener('DOMContentLoaded', () => Jarvis.init());
+} else {
+  Jarvis.init();
+}

@@ -1,7 +1,7 @@
 // ==================== VOICE ENGINE (MULTI-LANGUAGE) ====================
 const VoiceEngine = (() => {
   let recognition = null;
-  let synth = window.speechSynthesis;
+  let synth = window.speechSynthesis || null;
   let isListening = false;
   let supported = true;
   let onResultCallback = null;
@@ -10,6 +10,54 @@ const VoiceEngine = (() => {
   let currentLang = 'en-IN';
   let handsFreeMode = false;
   let pausedForSpeech = false;
+  let microphonePermission = 'prompt';
+  let microphonePermissionRequest = null;
+  let microphonePermissionCheck = null;
+  try {
+    if (localStorage.getItem('jarvis_mic_permission') === 'granted') microphonePermission = 'granted';
+  } catch { /* storage can be unavailable in private browsing */ }
+
+  function saveMicrophonePermission(state) {
+    microphonePermission = state;
+    try {
+      if (state === 'granted') localStorage.setItem('jarvis_mic_permission', 'granted');
+      else localStorage.removeItem('jarvis_mic_permission');
+    } catch { /* browser permission itself remains authoritative */ }
+  }
+
+  async function checkMicrophonePermission() {
+    if (!navigator.permissions?.query) return;
+    try {
+      const permission = await navigator.permissions.query({ name: 'microphone' });
+      saveMicrophonePermission(permission.state);
+      permission.onchange = () => saveMicrophonePermission(permission.state);
+    } catch { /* use the one-time getUserMedia request as the fallback */ }
+  }
+
+  async function ensureMicrophonePermission(allowPrompt = true) {
+    if (!allowPrompt && microphonePermissionCheck) await microphonePermissionCheck;
+    if (microphonePermission === 'granted') return true;
+    if (microphonePermission === 'denied' || !allowPrompt) return false;
+    if (!navigator.mediaDevices?.getUserMedia) return true;
+    if (microphonePermissionRequest) return microphonePermissionRequest;
+
+    // Start this directly from the user's WAKE/mic click so browsers can show
+    // their permission dialog once and remember the choice for this site.
+    microphonePermissionRequest = navigator.mediaDevices.getUserMedia({ audio: true })
+      .then(stream => {
+        stream.getTracks().forEach(track => track.stop());
+        saveMicrophonePermission('granted');
+        return true;
+      })
+      .catch(error => {
+        console.warn('Microphone permission was not granted:', error.name || error.message);
+        saveMicrophonePermission('denied');
+        if (onStatusCallback) onStatusCallback('permission-denied');
+        return false;
+      })
+      .finally(() => { microphonePermissionRequest = null; });
+    return microphonePermissionRequest;
+  }
 
   // Supported languages
   const LANGUAGES = {
@@ -72,6 +120,13 @@ const VoiceEngine = (() => {
     };
     recognition.onerror = (e) => {
       isListening = false;
+      if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+        handsFreeMode = false;
+        pausedForSpeech = false;
+        saveMicrophonePermission('denied');
+        if (onStatusCallback) onStatusCallback('permission-denied');
+        return;
+      }
       if (e.error !== 'no-speech' && e.error !== 'aborted') {
         console.error('Speech error:', e.error);
       }
@@ -81,9 +136,12 @@ const VoiceEngine = (() => {
       }
     };
 
-    // Load voices
-    loadVoices();
-    synth.onvoiceschanged = loadVoices;
+    // Voice output is optional on mobile browsers.
+    if (synth) {
+      loadVoices();
+      synth.onvoiceschanged = loadVoices;
+    }
+    microphonePermissionCheck = checkMicrophonePermission();
     return true;
   }
 
@@ -93,6 +151,10 @@ const VoiceEngine = (() => {
   }
 
   function pickVoiceForLang(lang, voices) {
+    if (!synth) {
+      selectedVoice = null;
+      return;
+    }
     if (!voices) voices = synth.getVoices();
     const langPrefix = lang.split('-')[0];
 
@@ -125,7 +187,9 @@ const VoiceEngine = (() => {
       currentLang = langCode;
       if (recognition) recognition.lang = langCode;
       pickVoiceForLang(langCode);
-      localStorage.setItem('jarvis_lang', langCode);
+      try { localStorage.setItem('jarvis_lang', langCode); } catch (e) {
+        console.warn('Could not save language preference:', e);
+      }
     }
   }
 
@@ -151,15 +215,20 @@ const VoiceEngine = (() => {
     }
   }
 
-  function startListening() {
+  async function startListening(allowPermissionPrompt = true) {
     handsFreeMode = false;
     pausedForSpeech = false;
+    if (!await ensureMicrophonePermission(allowPermissionPrompt)) return false;
     return startRecognition(false);
   }
 
-  function startHandsFree() {
+  async function startHandsFree(allowPermissionPrompt = true) {
     handsFreeMode = true;
     pausedForSpeech = false;
+    if (!await ensureMicrophonePermission(allowPermissionPrompt)) {
+      handsFreeMode = false;
+      return false;
+    }
     return startRecognition(false);
   }
 
@@ -173,6 +242,18 @@ const VoiceEngine = (() => {
     if (onStatusCallback) onStatusCallback('idle');
   }
 
+  function resumeHandsFree() {
+    if (!handsFreeMode || pausedForSpeech || !recognition) return false;
+    if (isListening) {
+      try { recognition.abort(); } catch { /* recognition may already be suspended */ }
+      isListening = false;
+    }
+    window.setTimeout(() => {
+      if (handsFreeMode && !pausedForSpeech) startRecognition(false);
+    }, 250);
+    return true;
+  }
+
   function pauseHandsFreeForCommand() {
     if (!handsFreeMode) return;
     pausedForSpeech = true;
@@ -184,6 +265,10 @@ const VoiceEngine = (() => {
   }
 
   function speak(text, callback) {
+    if (!synth || typeof window.SpeechSynthesisUtterance !== 'function') {
+      if (callback) callback();
+      return;
+    }
     synth.cancel();
     const shouldResumeHandsFree = handsFreeMode;
     if (handsFreeMode) {
@@ -193,10 +278,25 @@ const VoiceEngine = (() => {
       recognition.abort();
       isListening = false;
     }
-    // Clean text to prevent TTS from spelling out ALL CAPS words letter-by-letter
+    // Advanced text cleaning to prevent TTS from reading spelling separately
     let spokenText = text
-      .replace(/[*#_`~]/g, '') // Remove markdown formatting
-      .toLowerCase()           // Lowercase stops the TTS from treating words as acronyms
+      // 1. Remove URLs (TTS spells them out character by character)
+      .replace(/https?:\/\/[^\s]+/g, ' [Link omitted] ')
+      // 2. Remove code blocks (TTS spells out syntax)
+      .replace(/```[\s\S]*?```/g, ' [Code omitted] ')
+      // 3. Remove markdown formatting and weird punctuation
+      .replace(/[*#_~`"“”]/g, ' ')
+      // 4. Split CamelCase words (e.g. "JavaScript" -> "Java Script") so TTS reads them as words, not letters
+      .replace(/([a-z])([A-Z])/g, '$1 $2')
+      // 5. Handle ALL CAPS. TTS spells out all-caps words (like "HELLO" -> H-E-L-L-O).
+      // We lowercase words with 4+ uppercase letters so they are spoken normally,
+      // but we leave 2-3 letter words (API, CPU, RAM) uppercase so they are correctly spelled out.
+      .replace(/\b[A-Z]{4,}\b/g, match => match.toLowerCase())
+      // 6. Fix specific tech words that often get spelled out or mispronounced
+      .replace(/\bGUI\b/gi, 'gooey')
+      .replace(/\bSQL\b/gi, 'sequel')
+      .replace(/\bJSON\b/gi, 'jay sawn')
+      // 7. Your custom name pronunciation
       .replace(/\baryan\b/gi, 'AH-ryun');
     const utter = new SpeechSynthesisUtterance(spokenText);
     pickVoiceForLang(currentLang);
@@ -231,8 +331,11 @@ const VoiceEngine = (() => {
   function isHandsFree() { return handsFreeMode; }
 
   // Restore saved language
-  const savedLang = localStorage.getItem('jarvis_lang');
+  let savedLang = null;
+  try { savedLang = localStorage.getItem('jarvis_lang'); } catch (e) {
+    console.warn('Could not read saved language preference:', e);
+  }
   if (savedLang && LANGUAGES[savedLang]) currentLang = savedLang;
 
-  return { init, startListening, startHandsFree, stopListening, pauseHandsFreeForCommand, speak, onResult, onStatus, setLanguage, getLanguage, getLanguages, getLanguageName, isSupported, isHandsFree, get isListening() { return isListening; } };
+  return { init, startListening, startHandsFree, stopListening, resumeHandsFree, pauseHandsFreeForCommand, speak, onResult, onStatus, setLanguage, getLanguage, getLanguages, getLanguageName, isSupported, isHandsFree, get isListening() { return isListening; } };
 })();

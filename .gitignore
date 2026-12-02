@@ -2,3 +2,13 @@ node_modules/
 .env
 certs/
 package-lock.json
+subscriptions.json
+jarvis-widget.log
+trusted-devices.json
+
+.wwebjs_auth/
+.wwebjs_cache/
+
+jarvis-startup.vbs - Shortcut.lnk
+output/pdf/qa-page-*.png
+tmp/pdfs/

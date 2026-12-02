@@ -1,6 +1,13 @@
 // ==================== COMMAND HANDLERS ====================
 const Commands = (() => {
-  const notes = JSON.parse(localStorage.getItem('jarvis_notes') || '[]');
+  let notes = [];
+  try {
+    const raw = localStorage.getItem('jarvis_notes');
+    notes = raw && raw !== 'undefined' ? JSON.parse(raw) : [];
+    if (!Array.isArray(notes)) notes = [];
+  } catch {
+    notes = [];
+  }
   let timerInterval = null;
 
   function saveNotes() { localStorage.setItem('jarvis_notes', JSON.stringify(notes)); }

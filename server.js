@@ -1,24 +1,140 @@
 const express = require('express');
-const cors = require('cors');
 const dotenv = require('dotenv');
 const { GoogleGenerativeAI } = require('@google/generative-ai');
-const { exec } = require('child_process');
+const { exec, execFile, spawn } = require('child_process');
 const loudness = require('loudness');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const crypto = require('crypto');
+const http = require('http');
+const { Server } = require('socket.io');
+const webpush = require('web-push');
 
 dotenv.config();
 
 const app = express();
+const server = http.createServer(app);
+const io = new Server(server);
+
 const PORT = process.env.PORT || 3000;
+let waClient = null;
+let whatsappReady = false;
+let wakeModePowerRequest = null;
+const wakeModePowerClients = new Set();
+const ACCESS_PASSWORD = process.env.JARVIS_ACCESS_PASSWORD;
+const MONITOR_TOKEN = process.env.JARVIS_MONITOR_TOKEN;
+if (!ACCESS_PASSWORD) throw new Error('JARVIS_ACCESS_PASSWORD must be set in .env before starting Jarvis.');
+if (!MONITOR_TOKEN) throw new Error('JARVIS_MONITOR_TOKEN must be set in .env before starting Jarvis.');
+
+function constantTimeEquals(expectedValue, suppliedValue) {
+  if (!expectedValue || !suppliedValue) return false;
+  const expected = Buffer.from(expectedValue);
+  const supplied = Buffer.from(suppliedValue);
+  return expected.length === supplied.length && crypto.timingSafeEqual(expected, supplied);
+}
+
+function createSessionValue() {
+  const expires = Date.now() + 30 * 24 * 60 * 60 * 1000;
+  const signature = crypto.createHmac('sha256', ACCESS_PASSWORD).update(String(expires)).digest('hex');
+  return `${expires}.${signature}`;
+}
+
+function hasValidSession(cookieHeader = '') {
+  const match = cookieHeader.match(/(?:^|;\s*)jarvis_session=([^;]+)/);
+  if (!match) return false;
+  const [expiresText, signature] = match[1].split('.');
+  const expires = Number(expiresText);
+  if (!Number.isFinite(expires) || expires <= Date.now() || !signature) return false;
+  const expected = crypto.createHmac('sha256', ACCESS_PASSWORD).update(expiresText).digest('hex');
+  return constantTimeEquals(expected, signature);
+}
+
+function isSecureRequest(req) {
+  const hostname = String(req.hostname || '').toLowerCase();
+  return req.secure || req.get('x-forwarded-proto') === 'https' || !['localhost', '127.0.0.1', '::1'].includes(hostname);
+}
+
+const LOGIN_PAGE = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#09090b"><title>Sign in to Jarvis</title>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#09090b;color:#f4f4f5;font:16px system-ui,sans-serif}.card{width:min(360px,calc(100% - 40px));padding:28px;border:1px solid #27272a;border-radius:16px;background:#111113;box-sizing:border-box}h1{margin:0 0 8px;font-size:24px}p{color:#a1a1aa;margin:0 0 24px}label{display:block;margin:16px 0 6px;color:#d4d4d8;font-size:14px}input{width:100%;box-sizing:border-box;padding:12px;border:1px solid #3f3f46;border-radius:8px;background:#09090b;color:#fff;font:inherit}button{width:100%;margin-top:20px;padding:12px;border:0;border-radius:8px;background:#00d084;color:#07130e;font:600 15px system-ui,sans-serif}</style></head>
+<body><main class="card"><h1>Jarvis</h1><p>Sign in to your private assistant.</p><form method="post" action="/login"><label for="username">Username</label><input id="username" name="username" value="jarvis" autocomplete="username" required><label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" required autofocus><button type="submit">Sign in</button></form></main></body></html>`;
+
+app.get('/login', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.type('html').send(LOGIN_PAGE);
+});
+
+app.post('/login', express.urlencoded({ extended: false }), (req, res) => {
+  const validUsername = constantTimeEquals('jarvis', req.body?.username);
+  const validPassword = constantTimeEquals(ACCESS_PASSWORD, req.body?.password);
+  if (!validUsername || !validPassword) {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(401).type('html').send(LOGIN_PAGE.replace('<p>Sign in to your private assistant.</p>', '<p>Incorrect username or password. Please try again.</p>'));
+  }
+  const secure = isSecureRequest(req) ? '; Secure' : '';
+  res.setHeader('Set-Cookie', `jarvis_session=${createSessionValue()}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000${secure}`);
+  res.setHeader('Cache-Control', 'no-store');
+  return res.redirect(303, '/');
+});
+
+app.post('/logout', (req, res) => {
+  const secure = isSecureRequest(req) ? '; Secure' : '';
+  res.setHeader('Set-Cookie', `jarvis_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${secure}`);
+  return res.redirect(303, '/login');
+});
+
+function requireAuthentication(req, res, next) {
+  if (hasValidSession(req.headers.cookie)) return next();
+  if (req.path === '/api/system-event' && constantTimeEquals(MONITOR_TOKEN, req.get('x-jarvis-monitor-token'))) return next();
+  if (req.method === 'GET' && req.accepts('html')) return res.redirect(302, '/login');
+  return res.status(401).json({ error: 'Authentication required' });
+}
+
+// Setup Web Push
+webpush.setVapidDetails(
+  'mailto:your-email@example.com',
+  process.env.VAPID_PUBLIC_KEY,
+  process.env.VAPID_PRIVATE_KEY
+);
+
+// Push subscriptions storage
+const SUBSCRIPTION_FILE = path.join(__dirname, 'subscriptions.json');
+function getSubscriptions() {
+  if (fs.existsSync(SUBSCRIPTION_FILE)) {
+    return JSON.parse(fs.readFileSync(SUBSCRIPTION_FILE));
+  }
+  return [];
+}
+function saveSubscription(sub) {
+  const subs = getSubscriptions();
+  if (!subs.find(s => s.endpoint === sub.endpoint)) {
+    subs.push(sub);
+    fs.writeFileSync(SUBSCRIPTION_FILE, JSON.stringify(subs, null, 2));
+  }
+}
+function notifyAll(payload) {
+  const subs = getSubscriptions();
+  subs.forEach(sub => {
+    webpush.sendNotification(sub, JSON.stringify(payload)).catch(err => console.error('Push error:', err));
+  });
+}
+
+// Send boot notification immediately
+setTimeout(() => {
+  notifyAll({
+    title: 'System Online',
+    body: `Laptop accessed at ${new Date().toLocaleTimeString()}\nIP: ${Object.values(os.networkInterfaces()).flat().filter(i => i && i.family === 'IPv4' && !i.internal).map(i => i.address).join(', ') || 'Unknown'}`,
+    icon: '/jarvis_icon.jpg'
+  });
+}, 5000); // 5 sec delay to ensure network is up
 
 // Initialize Google Generative AI
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
 // Note: We use the exact model string we used on the frontend
 const model = genAI.getGenerativeModel({ model: "gemini-flash-lite-latest" });
 
-app.use(cors());
+app.use(requireAuthentication);
 app.use(express.json());
 
 // Serve the frontend files from the "public" directory
@@ -29,7 +145,7 @@ function openTarget(target) {
   if (!openValue) return;
 
   const env = { ...process.env, JARVIS_OPEN_TARGET: openValue };
-  const isUrl = /^(https?:\/\/|mailto:|ms-settings:|microsoft\.)/i.test(openValue);
+  const isUrl = /^(https?:\/\/|mailto:|ms-settings:|whatsapp:|microsoft\.)/i.test(openValue);
   const command = isUrl
     ? 'rundll32.exe url.dll,FileProtocolHandler "%JARVIS_OPEN_TARGET%"'
     : 'cmd /c start "" "%JARVIS_OPEN_TARGET%"';
@@ -47,6 +163,46 @@ function normalizeTarget(target) {
     .replace(/\bin\s+(browser|chrome|edge)\b/g, '')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function startWakeModePowerRequest() {
+  if (process.platform !== 'win32') return false;
+  if (wakeModePowerRequest && !wakeModePowerRequest.killed) return true;
+
+  const script = `$source = @'
+using System;
+using System.Runtime.InteropServices;
+public static class JarvisPowerRequest {
+  [DllImport("kernel32.dll", SetLastError = true)]
+  public static extern uint SetThreadExecutionState(uint flags);
+}
+'@
+Add-Type -TypeDefinition $source
+while ($true) {
+  if ([JarvisPowerRequest]::SetThreadExecutionState(0x80000001) -eq 0) { exit 1 }
+  Start-Sleep -Seconds 30
+}`;
+  const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+    windowsHide: true,
+    stdio: 'ignore'
+  });
+  wakeModePowerRequest = child;
+  child.once('error', error => {
+    console.error('[Wake mode] Could not keep Windows awake:', error.message);
+    if (wakeModePowerRequest === child) wakeModePowerRequest = null;
+  });
+  child.once('exit', code => {
+    if (wakeModePowerRequest === child) wakeModePowerRequest = null;
+    if (code && code !== 0) console.error(`[Wake mode] Windows power request exited with code ${code}.`);
+  });
+  return true;
+}
+
+function stopWakeModePowerRequest() {
+  if (!wakeModePowerRequest) return;
+  const child = wakeModePowerRequest;
+  wakeModePowerRequest = null;
+  child.kill();
 }
 
 function setClipboardText(text) {
@@ -126,6 +282,76 @@ app.get('/api/system-stats', (req, res) => {
   });
 });
 
+app.post('/api/locality-report', (req, res) => {
+  const locality = String(req.body?.locality || '').trim().slice(0, 120);
+  if (!locality) return res.status(400).json({ error: 'Set a locality in Jarvis Settings first.' });
+  const analyzer = path.join(__dirname, 'social_intelligence.py');
+  const dataFile = path.join(__dirname, 'data', 'civic_reports_demo.json');
+  execFile('python', [analyzer, '--locality', locality, '--data-file', dataFile], {
+    windowsHide: true,
+    timeout: 15000,
+    maxBuffer: 1024 * 1024,
+    encoding: 'utf8'
+  }, (error, stdout, stderr) => {
+    if (error) {
+      console.error('[Social Intelligence] Python analyzer failed:', stderr || error.message);
+      return res.status(503).json({ error: 'The Python locality analyzer could not run. Install Python 3 and restart Jarvis.' });
+    }
+    try {
+      return res.json(JSON.parse(stdout));
+    } catch (parseError) {
+      console.error('[Social Intelligence] Invalid analyzer output:', parseError.message);
+      return res.status(500).json({ error: 'The locality analyzer returned an invalid report.' });
+    }
+  });
+});
+
+app.get('/api/aqi/madhya-pradesh', async (req, res) => {
+  const sourceUrl = 'https://oaq.pages.dev/index.json';
+  const cities = ['Bhopal', 'Indore', 'Ujjain'];
+  try {
+    const response = await fetch(sourceUrl, { signal: AbortSignal.timeout(10000) });
+    if (!response.ok) throw new Error(`AQI source returned HTTP ${response.status}`);
+    const snapshot = await response.json();
+    const stations = Array.isArray(snapshot.stations) ? snapshot.stations : [];
+    const readings = cities.map(city => {
+      const cityStations = stations.filter(station =>
+        String(station.provider || '').toLowerCase() === 'cpcb' &&
+        String(station.state || '').toLowerCase().replaceAll('_', ' ') === 'madhya pradesh' &&
+        String(station.city || '').toLowerCase() === city.toLowerCase() &&
+        station.aqi !== null && station.aqi !== '' &&
+        Number.isFinite(Number(station.aqi)) && Number(station.aqi) >= 0
+      );
+      const values = cityStations.map(station => Number(station.aqi));
+      return {
+        city,
+        aqi: values.length ? Math.round(values.reduce((sum, value) => sum + value, 0) / values.length) : null,
+        stations: values.length,
+        band: cityStations[0]?.band || null,
+        stationNames: cityStations.slice(0, 8).map(station => station.name),
+        observedAt: cityStations.map(station => station.ts).filter(Boolean).sort().at(-1) || null
+      };
+    });
+    const available = readings.filter(reading => reading.aqi !== null);
+    return res.json({
+      status: available.length ? 'ok' : 'no_data',
+      view: 'aqi',
+      locality: 'Madhya Pradesh',
+      cities: readings,
+      generatedAt: snapshot.generated_at || null,
+      source: { title: 'OAQ CPCB station snapshot', url: 'https://oaq.pages.dev/docs/data-sources/' },
+      sourceUrl,
+      note: 'Unofficial hourly mirror of CPCB station data. City values are averages of reporting CPCB stations; station coverage varies. Not a health advisory.'
+    });
+  } catch (error) {
+    console.error('[AQI] Could not load Madhya Pradesh readings:', error.message);
+    return res.status(502).json({
+      error: 'Live AQI readings are temporarily unavailable. Check the CPCB dashboard and try again.',
+      sourceUrl: 'https://airquality.cpcb.gov.in/AQI_India/'
+    });
+  }
+});
+
 // Hardware Control Endpoint
 app.post('/api/execute', async (req, res) => {
   try {
@@ -195,8 +421,59 @@ app.post('/api/execute', async (req, res) => {
       message = `Screenshot saved to ${filePath}`;
     }
     else if (action === 'lock') {
-      exec('rundll32.exe user32.dll,LockWorkStation');
+      if (process.platform !== 'win32') {
+        return res.status(501).json({ error: 'Locking the computer is supported only on Windows.' });
+      }
+      await new Promise((resolve, reject) => {
+        execFile('rundll32.exe', ['user32.dll,LockWorkStation'], { windowsHide: true }, (error) => {
+          if (error) return reject(error);
+          resolve();
+        });
+      });
       message = 'Locking Windows';
+    }
+    else if (action === 'whatsappSend') {
+      const recipient = String(target?.recipient || '').trim();
+      const text = String(target?.message || '').trim();
+      if (!recipient || !text) return res.status(400).json({ error: 'A WhatsApp recipient and message are required.' });
+      if (!whatsappReady || !waClient) return res.status(503).json({ error: 'WhatsApp is not connected. Link WhatsApp on the Jarvis PC, then try again.' });
+      if (!confirmed) {
+        return res.json({
+          success: false,
+          requiresConfirmation: true,
+          message: `Sending "${text}" to ${recipient} on WhatsApp requires confirmation`
+        });
+      }
+
+      const chats = await waClient.getChats();
+      const normalizedRecipient = recipient.toLocaleLowerCase().replace(/\s+/g, ' ').trim();
+      const exactMatches = chats.filter(chat => String(chat.name || chat.formattedTitle || '').toLocaleLowerCase().replace(/\s+/g, ' ').trim() === normalizedRecipient);
+      if (exactMatches.length > 1) {
+        return res.status(409).json({ error: `More than one WhatsApp chat is named ${recipient}. Use a more specific chat name.` });
+      }
+      let exactContact = null;
+      if (!exactMatches.length) {
+        const contacts = await waClient.getContacts();
+        const contactName = contact => String(contact.name || contact.pushname || contact.shortName || '').trim();
+        const contactMatches = contacts.filter(contact => contactName(contact).toLocaleLowerCase().replace(/\s+/g, ' ') === normalizedRecipient);
+        if (contactMatches.length > 1) {
+          return res.status(409).json({ error: `More than one WhatsApp contact is named ${recipient}. Use a more specific name.` });
+        }
+        exactContact = contactMatches[0] || null;
+        if (!exactContact) {
+          const suggestions = [...chats.map(chat => chat.name || chat.formattedTitle), ...contacts.map(contactName)]
+            .map(name => String(name || '').trim())
+            .filter(name => name && name.toLocaleLowerCase().includes(normalizedRecipient))
+            .slice(0, 4);
+          const suffix = suggestions.length ? ` Possible matches: ${[...new Set(suggestions)].join(', ')}.` : '';
+          return res.status(404).json({ error: `I couldn't find an exact WhatsApp contact or chat named ${recipient}.${suffix}` });
+        }
+      }
+
+      openTarget('whatsapp:');
+      if (exactMatches[0]) await exactMatches[0].sendMessage(text);
+      else await waClient.sendMessage(exactContact.id._serialized, text);
+      message = `Sent "${text}" to ${recipient} on WhatsApp`;
     }
     else if (action === 'shutdown' || action === 'restart') {
       if (!confirmed) {
@@ -263,6 +540,16 @@ app.post('/api/execute', async (req, res) => {
       exec(`powershell -Command "${psCommand}"`);
       message = `Brightness set to ${level}%`;
     }
+    else if (action === 'alarm') {
+      const siren = '[console]::beep(1200,700); Start-Sleep -Milliseconds 150; [console]::beep(1500,700); Start-Sleep -Milliseconds 150; [console]::beep(1200,900)';
+      await new Promise((resolve, reject) => {
+        exec(`powershell.exe -NoProfile -NonInteractive -Command "${siren}"`, { windowsHide: true }, (err) => {
+          if (err) return reject(err);
+          resolve();
+        });
+      });
+      message = 'Playing the laptop alarm';
+    }
     else if (action === 'sleep') {
       if (!confirmed) {
         return res.json({ success: false, requiresConfirmation: true, message: 'Sleep requires confirmation' });
@@ -281,6 +568,178 @@ app.post('/api/execute', async (req, res) => {
   }
 });
 
-app.listen(PORT, () => {
+// --- Push Notification Routes ---
+app.get('/api/system', (req, res) => {
+  res.json({ status: 'ok', time: Date.now() });
+});
+
+app.get('/api/vapidPublicKey', (req, res) => {
+  res.send(process.env.VAPID_PUBLIC_KEY);
+});
+
+app.post('/api/subscribe', (req, res) => {
+  const subscription = req.body;
+  saveSubscription(subscription);
+  res.status(201).json({});
+});
+
+app.post('/api/system-event', (req, res) => {
+  const { event } = req.body;
+  if (typeof event === 'string' && event.trim()) {
+    const eventName = event.trim().slice(0, 180);
+    io.emit('system-event', { event: eventName, time: Date.now() });
+    notifyAll({
+      title: 'System Alert',
+      body: `${eventName} at ${new Date().toLocaleTimeString()}\nIP: ${Object.values(os.networkInterfaces()).flat().filter(i => i && i.family === 'IPv4' && !i.internal).map(i => i.address).join(', ') || 'Unknown'}`,
+      icon: '/jarvis_icon.jpg'
+    });
+    console.log(`[Event Triggered] ${eventName}`);
+  }
+  res.json({ success: true });
+});
+
+// --- Socket.IO Realtime Bridge ---
+io.use((socket, next) => {
+  if (hasValidSession(socket.handshake.headers.cookie)) return next();
+  return next(new Error('Authentication required'));
+});
+
+io.on('connection', (socket) => {
+  console.log('Client connected to Socket.IO');
+  if (currentWhatsappQr) socket.emit('whatsapp-qr', { image: currentWhatsappQr });
+  socket.on('wake-mode-power', (enabled, acknowledge) => {
+    if (typeof enabled !== 'boolean') {
+      if (typeof acknowledge === 'function') acknowledge({ error: 'enabled must be true or false.' });
+      return;
+    }
+    if (enabled) {
+      if (process.platform !== 'win32' || !startWakeModePowerRequest()) {
+        if (typeof acknowledge === 'function') acknowledge({ error: 'Windows could not keep the PC awake for wake mode.' });
+        return;
+      }
+      wakeModePowerClients.add(socket.id);
+    } else {
+      wakeModePowerClients.delete(socket.id);
+      if (!wakeModePowerClients.size) stopWakeModePowerRequest();
+    }
+    if (typeof acknowledge === 'function') acknowledge({ success: true, keepAwake: enabled });
+  });
+  socket.on('system-ping', (reply) => {
+    if (typeof reply === 'function') reply({ serverTime: Date.now() });
+  });
+  socket.on('disconnect', () => {
+    wakeModePowerClients.delete(socket.id);
+    if (!wakeModePowerClients.size) stopWakeModePowerRequest();
+    console.log('Client disconnected');
+  });
+});
+
+// --- WhatsApp Bridge ---
+const { Client, LocalAuth } = require('whatsapp-web.js');
+const qrcode = require('qrcode-terminal');
+const QRCode = require('qrcode-terminal/vendor/QRCode');
+const QRErrorCorrectLevel = require('qrcode-terminal/vendor/QRCode/QRErrorCorrectLevel');
+
+function makeQrSvg(value) {
+  const code = new QRCode(-1, QRErrorCorrectLevel.H);
+  code.addData(value);
+  code.make();
+  const count = code.getModuleCount();
+  const quiet = 4;
+  let squares = '';
+  for (let row = 0; row < count; row++) {
+    for (let col = 0; col < count; col++) {
+      if (code.isDark(row, col)) squares += `<rect x="${col + quiet}" y="${row + quiet}" width="1" height="1"/>`;
+    }
+  }
+  const size = count + quiet * 2;
+  return `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}"><rect width="100%" height="100%" fill="white"/><g fill="black">${squares}</g></svg>`)}`;
+}
+
+waClient = new Client({
+  authStrategy: new LocalAuth(),
+  puppeteer: { args: ['--no-sandbox', '--disable-setuid-sandbox'] }
+});
+
+let qrPrintCount = 0;
+let currentWhatsappQr = null;
+waClient.on('qr', (qr) => {
+  currentWhatsappQr = makeQrSvg(qr);
+  io.emit('whatsapp-qr', { image: currentWhatsappQr });
+  qrPrintCount++;
+  if (qrPrintCount <= 2) {
+    console.log('\n[!] SCAN THIS QR CODE WITH YOUR PHONE TO LINK WHATSAPP:');
+    qrcode.generate(qr, { small: true });
+  } else {
+    console.log(`[WhatsApp] Pairing QR Code refreshed (${qrPrintCount}).`);
+  }
+});
+
+waClient.on('ready', () => {
+  whatsappReady = true;
+  currentWhatsappQr = null;
+  console.log('[+] WhatsApp Bridge is READY and SECURE!');
+  io.emit('whatsapp-ready', {});
+});
+
+waClient.on('auth_failure', (message) => {
+  whatsappReady = false;
+  console.error('[WhatsApp] Authentication failed:', message);
+  io.emit('whatsapp-status', { message: 'WhatsApp authentication expired. Restart Jarvis and scan the newly displayed code.' });
+});
+
+waClient.on('disconnected', () => {
+  whatsappReady = false;
+  console.warn('[WhatsApp] Bridge disconnected.');
+});
+
+waClient.on('message', async msg => {
+  try {
+    let contact = null;
+    let chat = null;
+    try { contact = await msg.getContact(); } catch (e) { /* ignore contact error */ }
+    try { chat = await msg.getChat(); } catch (e) { /* ignore chat error */ }
+
+    let senderName = contact ? (contact.name || contact.pushname || contact.shortName) : null;
+    senderName = senderName || msg._data?.notifyName || msg._data?.pushName || msg.author?.split('@')[0] || contact?.number;
+    if (!senderName) {
+      senderName = 'an unknown number';
+    }
+
+    const isGroup = Boolean((chat && chat.isGroup) || /@g\.us$/.test(msg.from || msg.id?.remote || ''));
+    const chatName = isGroup ? (chat?.name || 'WhatsApp group') : senderName;
+    console.log(`[WhatsApp] Message received from ${senderName}${isGroup ? ` in ${chatName}` : ''}`);
+    io.emit('whatsapp-msg', {
+      chat: chatName,
+      sender: isGroup ? senderName : '',
+      from: isGroup ? `${senderName} in group ${chatName}` : senderName,
+      group: isGroup,
+      time: Date.now()
+    });
+
+    // Also push a native notification
+    notifyAll({
+      title: 'WhatsApp',
+      body: senderName,
+      icon: '/jarvis_icon.jpg'
+    });
+  } catch (err) {
+    console.error('[WhatsApp Message Error]:', err.message || err);
+  }
+});
+
+waClient.initialize().catch(err => console.error('WhatsApp Init Error:', err));
+
+process.on('uncaughtException', (err) => {
+  console.error('[Uncaught Exception]:', err.message || err);
+});
+
+process.on('unhandledRejection', (reason) => {
+  console.error('[Unhandled Rejection]:', reason?.message || reason);
+});
+
+process.on('exit', stopWakeModePowerRequest);
+
+server.listen(PORT, '127.0.0.1', () => {
   console.log(`Jarvis Backend is running at http://localhost:${PORT}`);
 });

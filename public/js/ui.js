@@ -15,6 +15,128 @@ const UI = (() => {
     setInterval(updateLaptopSpecs, 30000);
     updateWeather();
     setInterval(updateWeather, 15 * 60 * 1000);
+    initNetworkMonitor();
+  }
+
+  function initNetworkMonitor() {
+    // Measure the live Socket.IO round trip with an acknowledged ping.
+    setInterval(() => {
+      const pingEl = document.getElementById('netPing');
+      if (typeof socket === 'undefined' || !socket || !socket.connected) {
+        pingEl.innerText = 'ERR';
+        return;
+      }
+      const start = Date.now();
+      socket.timeout(5000).emit('system-ping', (err) => {
+        pingEl.innerText = err ? 'ERR' : `${Date.now() - start} ms`;
+      });
+    }, 3000);
+
+    // Online/Offline status
+    window.addEventListener('online', () => updateNetStatus(true));
+    window.addEventListener('offline', () => updateNetStatus(false));
+    updateNetStatus(navigator.onLine);
+    
+    // Socket.IO live status and event feed.
+    if (typeof socket !== 'undefined' && socket) {
+      socket.on('connect', () => updateNetStatus(true));
+      socket.on('disconnect', () => updateNetStatus(false));
+      socket.on('connect_error', () => updateNetStatus(false));
+      socket.on('system-event', (data) => {
+        if (data?.event) addCommsMessage(`[SYSTEM] ${data.event}`, 'sys');
+      });
+      socket.on('whatsapp-msg', (data) => {
+        const messageData = normalizeWhatsAppMessage(data);
+        addWhatsAppMessage(messageData);
+      });
+      socket.on('whatsapp-qr', (data) => {
+        const pairing = document.getElementById('whatsappPairing');
+        const qrImage = document.getElementById('whatsappQr');
+        if (pairing && qrImage && data?.image) {
+          qrImage.src = data.image;
+          pairing.hidden = false;
+        }
+        addCommsMessage('WhatsApp pairing code ready. Scan it from WhatsApp Linked devices.', 'sys');
+      });
+      socket.on('whatsapp-ready', () => {
+        const pairing = document.getElementById('whatsappPairing');
+        const qrImage = document.getElementById('whatsappQr');
+        if (pairing) pairing.hidden = true;
+        if (qrImage) qrImage.removeAttribute('src');
+        addCommsMessage('WhatsApp Bridge: SECURE & ACTIVE', 'sys');
+      });
+      socket.on('whatsapp-status', (data) => {
+        if (data?.message) addCommsMessage(data.message, 'sys');
+      });
+    }
+  }
+
+  function updateNetStatus(isOnline) {
+    const el = document.getElementById('netStatus');
+    el.innerText = isOnline ? 'ONLINE' : 'OFFLINE';
+    el.className = isOnline ? 'panel-status online' : 'panel-status offline';
+    const hostname = window.location.hostname;
+    const linkLabel = hostname === 'localhost' || hostname === '127.0.0.1'
+      ? 'LOCAL'
+      : window.location.protocol === 'https:' ? 'SECURE TUNNEL' : 'REMOTE (UNSECURED)';
+    document.getElementById('netLink').innerText = isOnline ? linkLabel : 'DISCONNECTED';
+  }
+
+  function addCommsMessage(text, type = '') {
+    const log = document.getElementById('commsLog');
+    const msg = document.createElement('div');
+    msg.className = `comms-msg ${type}`;
+    msg.innerText = text;
+    log.appendChild(msg);
+    log.scrollTop = log.scrollHeight;
+  }
+
+  function addWhatsAppMessage(data = {}) {
+    const log = document.getElementById('commsLog');
+    const card = document.createElement('div');
+    card.className = 'whatsapp-card';
+
+    const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    icon.setAttribute('viewBox', '0 0 40 40');
+    icon.setAttribute('aria-hidden', 'true');
+    icon.classList.add('whatsapp-card-icon');
+    const bubble = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    bubble.setAttribute('d', 'M20 3a16 16 0 0 0-13.7 24.3L4 36l9-2.2A16 16 0 1 0 20 3Z');
+    bubble.setAttribute('fill', '#25D366');
+    const phone = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    phone.setAttribute('d', 'M14.2 11.2c-.5-.9-1-1-1.5-1-.4 0-.9 0-1.3.6-.5.5-1.7 1.7-1.7 4.1s1.8 4.8 2 5.1c.3.3 3.5 5.6 8.7 7.6 4.3 1.7 5.2 1.4 6.2 1.3 1-.1 3.2-1.3 3.7-2.5.4-1.2.4-2.2.3-2.5-.2-.2-.5-.4-1.1-.7l-3.7-1.8c-.5-.2-.9-.3-1.3.3-.4.6-1.5 1.8-1.8 2.2-.3.4-.6.4-1.1.1-.5-.2-2.1-.8-4-2.5-1.5-1.3-2.5-3-2.8-3.5-.3-.5 0-.8.2-1 .2-.2.5-.6.8-.9.2-.3.3-.5.5-.8.2-.3.1-.6 0-.9l-1.8-4.2Z');
+    phone.setAttribute('fill', '#fff');
+    icon.append(bubble, phone);
+
+    const content = document.createElement('div');
+    content.className = 'whatsapp-card-content';
+    const heading = document.createElement('div');
+    heading.className = 'whatsapp-card-heading';
+    const name = document.createElement('strong');
+    name.textContent = data.chat || data.sender || 'WhatsApp message';
+    const time = document.createElement('time');
+    time.textContent = new Date(data.time || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    heading.append(name, time);
+    content.append(heading);
+    if (data.group && data.sender) {
+      const sender = document.createElement('div');
+      sender.className = 'whatsapp-card-sender';
+      sender.textContent = data.sender;
+      content.append(sender);
+    }
+    card.append(icon, content);
+    log.appendChild(card);
+    log.scrollTop = log.scrollHeight;
+  }
+
+  function normalizeWhatsAppMessage(data = {}) {
+    if (data.chat || data.body || data.sender) return data;
+    const oldFrom = typeof data.from === 'string' ? data.from : '';
+    const groupMatch = oldFrom.match(/^(.+?) in group (.+)$/i);
+    if (groupMatch) {
+      return { ...data, sender: groupMatch[1], chat: groupMatch[2], group: true };
+    }
+    return { ...data, chat: oldFrom || 'WhatsApp message' };
   }
 
   // --- PARTICLES ---
@@ -23,7 +145,8 @@ const UI = (() => {
     pCtx = particleCanvas.getContext('2d');
     resizeCanvas();
     window.addEventListener('resize', resizeCanvas);
-    for (let i = 0; i < 80; i++) {
+    const particleCount = window.innerWidth <= 768 ? 20 : 80;
+    for (let i = 0; i < particleCount; i++) {
       particles.push({
         x: Math.random() * particleCanvas.width,
         y: Math.random() * particleCanvas.height,
@@ -52,7 +175,7 @@ const UI = (() => {
       pCtx.fillStyle = `rgba(139, 233, 255, ${p.alpha})`;
       pCtx.fill();
     });
-    // Draw connections
+    // Draw neural network connections on all devices
     for (let i = 0; i < particles.length; i++) {
       for (let j = i + 1; j < particles.length; j++) {
         const dx = particles[i].x - particles[j].x;
@@ -62,8 +185,8 @@ const UI = (() => {
           pCtx.beginPath();
           pCtx.moveTo(particles[i].x, particles[i].y);
           pCtx.lineTo(particles[j].x, particles[j].y);
-          pCtx.strokeStyle = `rgba(179, 136, 255, ${0.09 * (1 - dist / 120)})`;
-          pCtx.lineWidth = 0.5;
+          pCtx.strokeStyle = `rgba(139, 233, 255, ${0.15 * (1 - dist / 120)})`; // More Iron Man blue
+          pCtx.lineWidth = 0.8;
           pCtx.stroke();
         }
       }
@@ -175,8 +298,8 @@ const UI = (() => {
     if (navigator.geolocation) {
       navigator.geolocation.getCurrentPosition(
         (position) => {
-          const lat = position.coords.latitude;
-          const lon = position.coords.longitude;
+          const lat = position.coords.latitude.toFixed(4);
+          const lon = position.coords.longitude.toFixed(4);
           fetchWeatherForLocation(`${lat},${lon}`, 'Local');
         },
         (error) => {
@@ -285,7 +408,14 @@ const UI = (() => {
     const overlay = document.getElementById('notesModal');
     const textarea = document.getElementById('notesText');
     if (overlay && textarea) {
-      const notes = JSON.parse(localStorage.getItem('jarvis_notes') || '[]');
+      let notes = [];
+      try {
+        const raw = localStorage.getItem('jarvis_notes');
+        notes = raw && raw !== 'undefined' ? JSON.parse(raw) : [];
+        if (!Array.isArray(notes)) notes = [];
+      } catch {
+        notes = [];
+      }
       textarea.value = notes.map((n, i) => `${i + 1}. ${n.text}`).join('\n');
       overlay.classList.add('active');
     }
@@ -312,5 +442,45 @@ const UI = (() => {
     if (overlay) overlay.classList.remove('active');
   }
 
-  return { init, setWaveActive, setStatus, setThinking, showResponse, addChatMessage, showTimer, hideTimer, showNotesModal, hideNotesModal, showSettingsModal, hideSettingsModal };
+  document.getElementById('enablePushBtn')?.addEventListener('click', () => {
+    if (typeof initPushNotifications === 'function') initPushNotifications();
+  });
+
+  document.getElementById('remoteAlarmBtn')?.addEventListener('click', async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    const previousText = button.textContent;
+    button.textContent = 'SENDING...';
+    try {
+      const response = await fetch('/api/execute', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'alarm' })
+      });
+      if (!response.ok) throw new Error(`Request failed (${response.status})`);
+      button.textContent = 'ALARM SENT';
+      setTimeout(() => { button.textContent = previousText; button.disabled = false; }, 2500);
+    } catch (error) {
+      button.textContent = 'FAILED';
+      setTimeout(() => { button.textContent = previousText; button.disabled = false; }, 2500);
+      console.error('Remote alarm request failed:', error);
+    }
+  });
+
+  document.getElementById('chatLogTitle')?.addEventListener('click', () => {
+    document.getElementById('chatLogContainer')?.classList.toggle('expanded');
+  });
+
+  // Start clock immediately so time and date never display raw placeholders
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => {
+      updateDateTime();
+      setInterval(updateDateTime, 1000);
+    });
+  } else {
+    updateDateTime();
+    setInterval(updateDateTime, 1000);
+  }
+
+  return { init, updateDateTime, setWaveActive, setStatus, setThinking, showResponse, addChatMessage, showTimer, hideTimer, showNotesModal, hideNotesModal, showSettingsModal, hideSettingsModal };
 })();

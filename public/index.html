@@ -5,6 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="description" content="AI Assistant - Minimal Professional Interface">
   <title>AI Assistant</title>
+  <link rel="manifest" href="manifest.json">
+  <meta name="theme-color" content="#09090b">
+  <link rel="apple-touch-icon" href="jarvis_icon.jpg">
   <link rel="stylesheet" href="css/jarvis.css">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -48,6 +51,10 @@
         <label>USER NAME</label>
         <input type="text" id="userNameInput" placeholder="Enter your name...">
       </div>
+        <div class="input-group">
+          <label>YOUR LOCALITY</label>
+          <input type="text" id="localityInput" placeholder="e.g. New Delhi">
+        </div>
       <div class="modal-actions">
         <button class="modal-btn primary" id="saveSettings">SAVE CHANGES</button>
         <button class="modal-btn" id="closeSettings">CANCEL</button>
@@ -57,7 +64,7 @@
 
   <!-- MAIN APP -->
   <div class="jarvis-container">
-    
+
     <!-- Top Bar integrated with Weather -->
     <div class="top-nav">
       <div class="top-bar">
@@ -89,6 +96,29 @@
       </div>
     </div>
 
+    <!-- Overwatch Left Panel -->
+    <div class="overwatch-panel" id="overwatchPanel">
+      <div class="panel-header">
+        <span class="panel-title">PC &amp; NOTIFICATIONS</span>
+        <span class="panel-status online" id="netStatus">ONLINE</span>
+      </div>
+      <div class="network-stats">
+        <div class="stat-row"><span>PING</span><b id="netPing">-- ms</b></div>
+        <div class="stat-row"><span>LINK</span><b id="netLink">LOCAL</b></div>
+      </div>
+      <div class="panel-actions">
+        <button class="panel-action-btn" id="enablePushBtn" type="button">ENABLE ALERTS</button>
+        <button class="panel-action-btn alarm-btn" id="remoteAlarmBtn" type="button">FIND MY PC</button>
+      </div>
+      <div class="whatsapp-pairing" id="whatsappPairing" hidden>
+        <img id="whatsappQr" alt="WhatsApp device-link QR code">
+        <span>On your phone: WhatsApp → Linked devices → Link a device, then scan this code.</span>
+      </div>
+      <div class="comms-log" id="commsLog">
+        <div class="comms-msg sys">Awaiting handshake...</div>
+      </div>
+    </div>
+
     <!-- Hidden system info to maintain DOM references -->
     <div style="display: none;">
       <span id="stat-host"></span><span id="stat-os"></span><span id="stat-cpu"></span>
@@ -103,7 +133,7 @@
         <div class="hud-clock" id="hudClock">--:--</div>
         <div class="hud-date" id="hudDate">Loading date...</div>
       </div>
-      
+
       <!-- Arc Reactor -->
       <div class="arc-reactor-wrap" id="arcReactor">
         <div class="arc-reactor">
@@ -117,12 +147,28 @@
         </div>
       </div>
 
+      <section class="locality-graph" id="localityGraph" aria-live="polite" aria-labelledby="localityGraphTitle" hidden>
+        <div class="locality-graph-heading">
+          <div>
+            <span class="locality-graph-eyebrow">LOCALITY SNAPSHOT</span>
+            <h2 id="localityGraphTitle">Community issues</h2>
+          </div>
+          <button class="locality-graph-close" id="localityGraphClose" type="button" aria-label="Return to Arc Reactor">×</button>
+        </div>
+        <p class="locality-graph-note" id="localityGraphNote"></p>
+        <div class="locality-graph-stats" id="localityGraphStats"></div>
+        <div class="locality-graph-bars" id="localityGraphBars"></div>
+        <div class="locality-graph-locations" id="localityGraphLocations"></div>
+        <p class="locality-graph-solution" id="localityGraphSolution"></p>
+        <div class="locality-graph-sources" id="localityGraphSources"></div>
+      </section>
+
       <!-- Waveform (rendered via Canvas/JS) -->
       <div class="waveform-container" id="waveform"></div>
-      
+
       <!-- Status -->
       <div class="jarvis-status" id="jarvisStatus">● INITIALIZING...</div>
-      
+
       <!-- Response Area -->
       <div class="response-area">
         <div id="thinking" class="thinking" style="display: none;">
@@ -132,9 +178,12 @@
       </div>
     </div>
 
-    <!-- Right Side Floating Chat Log -->
-    <div class="floating-chat-log">
-      <div class="chat-log-title">Conversation Log</div>
+    <!-- Floating Chat Log -->
+    <div class="floating-chat-log" id="chatLogContainer">
+      <div class="chat-log-title" id="chatLogTitle">
+        Conversation Log
+        <span class="chat-log-toggle">▲</span>
+      </div>
       <div class="chat-log" id="chatLog"></div>
     </div>
 
@@ -143,10 +192,7 @@
       <div class="quick-cmds-row">
         <button class="quick-cmd" data-cmd="What time is it?">⏰ Time</button>
         <button class="quick-cmd" data-cmd="What's today's date?">📅 Date</button>
-        <button class="quick-cmd" data-cmd="Tell me a joke">😂 Joke</button>
         <button class="quick-cmd" data-cmd="Weather in New Delhi">🌤️ Weather</button>
-        <button class="quick-cmd" data-cmd="Open YouTube">▶️ YouTube</button>
-        <button class="quick-cmd" data-cmd="Open Google">🔍 Google</button>
         <button class="quick-cmd" data-cmd="Open notes">📝 Notes</button>
       </div>
 
@@ -192,9 +238,21 @@
     });
   </script>
 
+  <!-- Scripts -->
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="js/push.js"></script>
   <script src="js/voice.js"></script>
   <script src="js/commands.js"></script>
   <script src="js/ui.js"></script>
   <script src="js/jarvis.js?v=2.0"></script>
+  <script>
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('./service-worker.js')
+          .then(reg => console.log('ServiceWorker registered:', reg.scope))
+          .catch(err => console.log('ServiceWorker registration failed:', err));
+      });
+    }
+  </script>
 </body>
 </html>
